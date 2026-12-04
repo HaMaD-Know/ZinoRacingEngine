@@ -42,14 +42,12 @@ struct HomeView: View {
 
     private var headerSection: some View {
         HStack(alignment: .center, spacing: 16) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(LinearGradient(colors: [ZRETheme.accentRed, Color(red: 0.45, green: 0.08, blue: 0.14)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 58, height: 58)
-                Image(systemName: "flag.checkered.2.crossed")
-                    .font(.system(size: 26, weight: .bold))
-                    .foregroundColor(.white)
-            }
+            Image("ZRELogo")
+                .resizable()
+                .scaledToFill()
+                .frame(width: 64, height: 64)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZRETheme.border, lineWidth: 1))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("ZRE — Zino Racing Engine")
