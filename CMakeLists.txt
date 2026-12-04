@@ -19,6 +19,9 @@ add_library(zre_core STATIC
     Engine/Core/Exporter.cpp
     Engine/Core/Project.cpp
     Engine/Core/VehicleRuntime.cpp
+    Engine/Core/Animation.cpp
+    Engine/Core/Particles.cpp
+    Engine/Core/Validator.cpp
     Engine/CAPI/zre_c_api.cpp
 )
 
@@ -45,3 +48,15 @@ else()
 endif()
 
 add_test(NAME zre_unit_and_integration_tests COMMAND zre_tests)
+
+if (WIN32)
+    add_executable(zre_player
+        Runtime/Windows/main_runtime.cpp
+    )
+    target_link_libraries(zre_player PRIVATE zre_core opengl32 gdi32 user32)
+    if (MSVC)
+        target_compile_options(zre_player PRIVATE /W4)
+    else()
+        target_compile_options(zre_player PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endif()

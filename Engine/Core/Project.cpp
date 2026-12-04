@@ -182,7 +182,7 @@ bool ProjectManager::CreateProject(const std::string& projectDir,
 
     info_ = ProjectInfo{};
     info_.schemaVersion = 1;
-    info_.engineVersion = "0.2.0";
+    info_.engineVersion = "0.3.0";
     info_.projectGuid = GenerateGuid();
     info_.name = projectName.empty() ? "UntitledRacingGame" : projectName;
     info_.templateName = templateName.empty() ? "Test Track" : templateName;
@@ -340,11 +340,14 @@ bool ProjectManager::SaveStudios(const ProjectStudios& studios, Logger& logger, 
     if (!AtomicWriteText(root / "Config/RaceConfig.json", studios.raceConfig.ToJson().Dump(2), outErr)) return false;
     if (!AtomicWriteText(root / "UI/MainHUD.json", studios.uiScreen.ToJson().Dump(2), outErr)) return false;
     if (!AtomicWriteText(root / "Blocks/GameRules.json", studios.blockGraph.ToJson().Dump(2), outErr)) return false;
-    logger.Debug("Project", "Saved studio assets (Track, World, Race, UI, Blocks)");
+    if (!AtomicWriteText(root / "Assets/Animations/MainClips.json", studios.animationClip.ToJson().Dump(2), outErr)) return false;
+    if (!AtomicWriteText(root / "Config/Particles.json", studios.particleConfig.ToJson().Dump(2), outErr)) return false;
+    logger.Debug("Project", "Saved studio assets (Track, World, Race, UI, Blocks, Animation, Particles)");
     return true;
 }
 
 void ProjectManager::LoadOrInitStudios(const std::string& templateName,
+                                       const Scene& scene,
                                        ProjectStudios& studios,
                                        MeshLibrary& meshes,
                                        Logger& logger) {
@@ -364,6 +367,8 @@ void ProjectManager::LoadOrInitStudios(const std::string& templateName,
     else if (templateName == "Drag Strip") uiTmpl = "Drag Strip HUD";
     studios.uiScreen = UIScreen::FromTemplate(uiTmpl);
     studios.blockGraph = BlockGraph::FromRecipe("Lap Bonus & Chime");
+    studios.animationClip = AnimationSystem::CreateDefaultClip(scene);
+    studios.particleConfig = ParticleEmitterConfig::FromPreset("Tire Smoke");
 
     if (loaded_) {
         fs::path root = PathFromUtf8(info_.rootDir);
@@ -385,6 +390,12 @@ void ProjectManager::LoadOrInitStudios(const std::string& templateName,
         if (ReadTextFile(root / "Blocks/GameRules.json", text, err) && JsonValue::Parse(text, j)) {
             studios.blockGraph.FromJson(j);
         }
+        if (ReadTextFile(root / "Assets/Animations/MainClips.json", text, err) && JsonValue::Parse(text, j)) {
+            studios.animationClip.FromJson(j);
+        }
+        if (ReadTextFile(root / "Config/Particles.json", text, err) && JsonValue::Parse(text, j)) {
+            studios.particleConfig.FromJson(j);
+        }
     }
 
     meshes.RegisterMesh("track:active", TrackBuilder::GenerateTrackMesh(studios.track));
@@ -392,6 +403,91 @@ void ProjectManager::LoadOrInitStudios(const std::string& templateName,
         meshes.RegisterMesh("world:terrain", WorldBuilder::GenerateTerrainMesh(studios.terrain, studios.track));
     }
     logger.Info("Track", "Loaded track '" + studios.track.name + "' and terrain");
+}
+
+bool ProjectManager::SavePrefab(uint64_t entityId, const std::string& prefabName, const Scene& scene, Logger& logger, std::string& outErr) {
+    if (!loaded_) {
+        outErr = "No project loaded";
+        return false;
+    }
+    const Entity* rootEnt = scene.FindEntity(entityId);
+    if (!rootEnt) {
+        outErr = "Entity not found";
+        return false;
+    }
+
+    // Collect root + descendants
+    Scene subScene;
+    std::vector<uint64_t> ids = {entityId};
+    for (size_t i = 0; i < ids.size(); ++i) {
+        for (const auto& e : scene.GetEntities()) {
+            if (e.parentId == ids[i]) ids.push_back(e.id);
+        }
+    }
+    for (uint64_t id : ids) {
+        if (const Entity* e = scene.FindEntity(id)) {
+            Entity copy = *e;
+            if (copy.id == entityId) copy.parentId = 0;
+            subScene.InsertEntityExact(copy);
+        }
+    }
+
+    std::string safeName = prefabName.empty() ? rootEnt->name : prefabName;
+    for (char& ch : safeName) {
+        if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_' && ch != '-') ch = '_';
+    }
+    fs::path dst = PathFromUtf8(info_.rootDir) / "Prefabs" / (safeName + ".zreprefab.json");
+    if (!AtomicWriteText(dst, subScene.ToJson().Dump(2), outErr)) return false;
+    logger.Info("Prefab", "Saved prefab '" + safeName + "' (" + std::to_string(ids.size()) + " entities)");
+    return true;
+}
+
+std::vector<std::string> ProjectManager::ListPrefabs() const {
+    std::vector<std::string> out;
+    if (!loaded_) return out;
+    fs::path dir = PathFromUtf8(info_.rootDir) / "Prefabs";
+    std::error_code ec;
+    for (const auto& entry : fs::directory_iterator(dir, ec)) {
+        if (!entry.is_regular_file()) continue;
+        std::string fn = PathToUtf8(entry.path().filename());
+        const std::string suffix = ".zreprefab.json";
+        if (fn.size() > suffix.size() && fn.compare(fn.size() - suffix.size(), suffix.size(), suffix) == 0) {
+            out.push_back(fn.substr(0, fn.size() - suffix.size()));
+        }
+    }
+    return out;
+}
+
+uint64_t ProjectManager::InstantiatePrefab(const std::string& prefabName, Scene& scene, Logger& logger) {
+    if (!loaded_) return 0;
+    fs::path p = PathFromUtf8(info_.rootDir) / "Prefabs" / (prefabName + ".zreprefab.json");
+    std::string text, err;
+    if (!ReadTextFile(p, text, err)) return 0;
+    JsonValue j;
+    if (!JsonValue::Parse(text, j)) return 0;
+
+    Scene sub;
+    if (!sub.FromJson(j) || sub.GetEntities().empty()) return 0;
+
+    std::map<uint64_t, uint64_t> idMap;
+    for (const auto& e : sub.GetEntities()) {
+        idMap[e.id] = scene.AllocateEntityId();
+    }
+    uint64_t firstNewId = 0;
+    for (const auto& e : sub.GetEntities()) {
+        Entity spawned = e;
+        spawned.id = idMap[e.id];
+        if (e.parentId != 0 && idMap.count(e.parentId)) {
+            spawned.parentId = idMap[e.parentId];
+        } else {
+            spawned.parentId = 0;
+            spawned.transform.position.x += 2.0f;
+            if (firstNewId == 0) firstNewId = spawned.id;
+        }
+        scene.InsertEntityExact(spawned);
+    }
+    logger.Info("Prefab", "Instantiated prefab '" + prefabName + "'");
+    return firstNewId;
 }
 
 bool ProjectManager::WriteAutosaveRecovery(const Scene& scene, Logger& logger) {

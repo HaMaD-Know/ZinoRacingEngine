@@ -7,6 +7,7 @@ enum ZREStudioTab: String, CaseIterable, Identifiable {
     case track = "Track"
     case world = "World"
     case race = "Race"
+    case vfxAnim = "VFX & Anim"
     case uiMaker = "UI Maker"
     case blocks = "Blocks"
     case aiBridge = "AI Bridge"
@@ -18,6 +19,7 @@ enum ZREStudioTab: String, CaseIterable, Identifiable {
         case .track: return "road.lanes"
         case .world: return "sun.horizon.fill"
         case .race: return "flag.checkered"
+        case .vfxAnim: return "sparkles"
         case .uiMaker: return "rectangle.3.group.fill"
         case .blocks: return "square.grid.3x3.topleft.filled"
         case .aiBridge: return "network"
@@ -31,6 +33,7 @@ final class EditorStore: ObservableObject {
     let audio = ZREAudioEngine()
     let inputManager = ZREInputManager()
     let mcpServer = ZREMCPServer()
+    let buildWorker = BuildWorkerService()
     weak var renderer: ZREMetalRenderer?
 
     @Published var activeStudio: ZREStudioTab = .scene
@@ -54,6 +57,11 @@ final class EditorStore: ObservableObject {
     @Published var blockTrace: ZREBlockTraceResponseModel?
     @Published var blockPseudocode: String = ""
     @Published var lastExportReport: ZREExportReportModel?
+    @Published var prefabs: [String] = []
+    @Published var validationReport: ZREValidationReportModel?
+    @Published var replayInfo: ZREReplayInfoModel?
+    @Published var animationClip: ZREAnimationClipModel?
+    @Published var particleConfig: ZREParticleConfigModel?
 
     @Published var isDirty: Bool = false
     @Published var canUndo: Bool = false
@@ -88,6 +96,10 @@ final class EditorStore: ObservableObject {
     // Play mode & driving
     @Published var isPlaying: Bool = false
     @Published var isPaused: Bool = false
+    @Published var isPhotoMode: Bool = false
+    @Published var isReplaying: Bool = false
+    @Published var reduceMotion: Bool = false
+    @Published var showHelpGuide: Bool = false
     @Published var telemetry: ZREVehicleTelemetryModel?
     @Published var throttleInput: Float = 0
     @Published var brakeInput: Float = 0
@@ -96,6 +108,7 @@ final class EditorStore: ObservableObject {
     @Published var keyThrottle: Float = 0
     @Published var keyBrake: Float = 0
     @Published var keySteer: Float = 0
+    @Published var keyHandbrake: Bool = false
 
     @Published var profiler = ZREProfilerStats()
     @Published var statusToast: String?
@@ -226,6 +239,9 @@ final class EditorStore: ObservableObject {
         blockValidation = bridge.validateBlocks()
         blockPseudocode = bridge.blockPseudocode()
         blockTrace = bridge.blockTrace()
+        prefabs = bridge.listPrefabs()
+        animationClip = bridge.animationClip()
+        particleConfig = bridge.particleConfig()
     }
 
     func refreshSceneState(updateSelection: Bool = true) {
@@ -391,7 +407,7 @@ final class EditorStore: ObservableObject {
         }
     }
 
-    // MARK: - Play Mode
+    // MARK: - Play Mode & v0.3.0 Actions
 
     func startPlay() {
         guard !isPlaying else { return }
@@ -399,19 +415,29 @@ final class EditorStore: ObservableObject {
         if bridge.startPlay() {
             isPlaying = true
             isPaused = false
+            isPhotoMode = false
+            isReplaying = false
             throttleInput = 0; brakeInput = 0; steerInput = 0; handbrakeInput = false
+            keyThrottle = 0; keyBrake = 0; keySteer = 0; keyHandbrake = false
             audio.start()
             telemetry = bridge.playTelemetry()
+            replayInfo = bridge.replayInfo()
             refreshAll()
         }
     }
 
     func stopPlay() {
         guard isPlaying else { return }
+        if isReplaying {
+            bridge.stopReplay()
+        }
         _ = bridge.stopPlay()
         isPlaying = false
         isPaused = false
+        isPhotoMode = false
+        isReplaying = false
         telemetry = nil
+        replayInfo = nil
         audio.stopEngineSound()
         refreshAll()
     }
@@ -428,6 +454,10 @@ final class EditorStore: ObservableObject {
         telemetry = bridge.playTelemetry()
     }
 
+    func resetCarToTrack() {
+        resetPlayVehicle()
+    }
+
     func cyclePlayCamera() {
         let all = ZREPlayCameraMode.allCases
         if let idx = all.firstIndex(of: playCameraMode) {
@@ -435,19 +465,110 @@ final class EditorStore: ObservableObject {
         }
     }
 
+    func togglePhotoMode() {
+        guard isPlaying else { return }
+        isPhotoMode.toggle()
+        bridge.setPaused(isPhotoMode || isPaused)
+        audio.setEnginePaused(isPhotoMode || isPaused)
+        if isPhotoMode, let tel = telemetry,
+           let playerEnt = entities.first(where: { $0.id == tel.vehicleEntityId }) {
+            let p = playerEnt.transform.position
+            renderer?.cameraTarget = SIMD3<Float>(p[0], p[1] + 0.8, p[2])
+        }
+    }
+
+    func capturePhotoModeScreenshot() {
+        guard let png = renderer?.captureScreenshotPNG(),
+              let root = currentProject?.rootDir else {
+            showToast("Screenshot capture unavailable")
+            return
+        }
+        let dir = URL(fileURLWithPath: root).appendingPathComponent("Screenshots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyyMMdd_HHmmss"
+        let url = dir.appendingPathComponent("ZRE_Photo_\(formatter.string(from: Date())).png")
+        do {
+            try png.write(to: url)
+            showToast("Saved PNG to Screenshots/\(url.lastPathComponent)")
+        } catch {
+            showToast("Failed to save PNG: \(error.localizedDescription)")
+        }
+    }
+
+    func startReplay() {
+        guard isPlaying else { return }
+        if bridge.startReplay() {
+            isReplaying = true
+            isPhotoMode = false
+            isPaused = false
+            replayInfo = bridge.replayInfo()
+            audio.setEnginePaused(true)
+            if let tel = telemetry,
+               let playerEnt = entities.first(where: { $0.id == tel.vehicleEntityId }) {
+                let p = playerEnt.transform.position
+                renderer?.cameraTarget = SIMD3<Float>(p[0], p[1] + 0.8, p[2])
+            }
+        } else {
+            showToast("Drive at least 0.2s before starting Replay")
+        }
+    }
+
+    func stopReplay() {
+        guard isReplaying else { return }
+        bridge.stopReplay()
+        isReplaying = false
+        replayInfo = bridge.replayInfo()
+        audio.setEnginePaused(isPaused)
+    }
+
+    func scrubReplay(timeSec: Float) {
+        bridge.scrubReplay(timeSec: timeSec)
+        replayInfo = bridge.replayInfo()
+        entities = bridge.sceneTree()
+    }
+
+    func setReplaySpeed(_ speed: Float) {
+        bridge.setReplaySpeed(speed)
+        replayInfo = bridge.replayInfo()
+    }
+
     func stepPlaySimulation(deltaSec: Float) {
         inputManager.pollController()
-        let effThrottle = max(throttleInput, max(keyThrottle, inputManager.gamepadThrottle))
-        let effBrake = max(brakeInput, max(keyBrake, inputManager.gamepadBrake))
+
+        if isPhotoMode {
+            return
+        }
+
+        if isReplaying {
+            let speed = max(replayInfo?.speed ?? 1.0, 0.1)
+            let nextT = (replayInfo?.currentTimeSec ?? 0) + deltaSec * speed
+            let minT = replayInfo?.minTimeSec ?? 0
+            let maxT = replayInfo?.maxTimeSec ?? 0
+            let wrapped = (maxT > minT && nextT > maxT) ? minT : nextT
+            bridge.scrubReplay(timeSec: wrapped)
+            let updatedInfo = bridge.replayInfo()
+            let updatedEntities = bridge.sceneTree()
+            Task { @MainActor [weak self] in
+                self?.replayInfo = updatedInfo
+                self?.entities = updatedEntities
+            }
+            return
+        }
+
+        // Hardware keyboard (ZREKeyboardMTKView + GCKeyboard) + Gamepad only — zero touch-screen driving controls
+        let effThrottle = max(keyThrottle, max(inputManager.gcKeyThrottle, inputManager.gamepadThrottle))
+        let effBrake = max(keyBrake, max(inputManager.gcKeyBrake, inputManager.gamepadBrake))
         let effSteer: Float
-        if abs(steerInput) > 0.01 { effSteer = steerInput }
-        else if abs(keySteer) > 0.01 { effSteer = keySteer }
+        if abs(keySteer) > 0.01 { effSteer = keySteer }
+        else if abs(inputManager.gcKeySteer) > 0.01 { effSteer = inputManager.gcKeySteer }
         else { effSteer = inputManager.gamepadSteer }
-        let effHandbrake = handbrakeInput || inputManager.gamepadHandbrake
+        let effHandbrake = keyHandbrake || inputManager.gcKeyHandbrake || inputManager.gamepadHandbrake
 
         bridge.setPlayInput(throttle: effThrottle, brake: effBrake, steer: effSteer, handbrake: effHandbrake)
         bridge.stepPlay(deltaSec: deltaSec)
         let tel = bridge.playTelemetry()
+        let rep = bridge.replayInfo()
         let updatedEntities = bridge.sceneTree()
 
         if let tel {
@@ -462,14 +583,114 @@ final class EditorStore: ObservableObject {
             if let firstToast = tel.toasts.first {
                 showToast(firstToast)
             }
-            // Refresh world lighting if a BlockVM rule changed weather/time
             worldSettings = bridge.worldSettings()
         }
 
         Task { @MainActor [weak self] in
             self?.telemetry = tel
+            self?.replayInfo = rep
             self?.entities = updatedEntities
         }
+    }
+
+    // MARK: - Prefabs, QA Validator & Diagnostic Bundle
+
+    func loadPrefabs() {
+        prefabs = bridge.listPrefabs()
+    }
+
+    func saveSelectedAsPrefab(name: String) {
+        guard let selId = selectedEntityId else { return }
+        if bridge.savePrefab(entityId: selId, name: name) {
+            loadPrefabs()
+            showToast("Saved prefab '\(name)'")
+        } else {
+            showToast("Failed to save prefab")
+        }
+    }
+
+    func instantiatePrefab(name: String) {
+        let newId = bridge.instantiatePrefab(name: name)
+        if newId != 0 {
+            selectedEntityId = newId
+            refreshAll()
+            focusSelected()
+            showToast("Instantiated '\(name)'")
+        }
+    }
+
+    func runProjectValidation() {
+        validationReport = bridge.validateProject()
+        refreshLogs()
+    }
+
+    func repairProjectReferences() {
+        let fixed = bridge.repairReferences()
+        refreshAll()
+        runProjectValidation()
+        showToast("Repaired \(fixed) broken reference(s)")
+    }
+
+    func exportDiagnosticBundle() {
+        guard let root = currentProject?.rootDir else { return }
+        let rep = bridge.validateProject()
+        validationReport = rep
+        let diagDir = URL(fileURLWithPath: root).appendingPathComponent("Builds/Diagnostics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: diagDir, withIntermediateDirectories: true)
+
+        let payload: [String: Any] = [
+            "engineVersion": "0.3.0",
+            "project": currentProject?.name ?? "Untitled",
+            "entityCount": entities.count,
+            "assetCount": assets.count,
+            "gpuName": profiler.gpuName,
+            "fps": profiler.fps,
+            "validationPassed": rep?.passed ?? false,
+            "errors": rep?.errors ?? [],
+            "warnings": rep?.warnings ?? [],
+            "recentLogs": logs.suffix(40).map { "[\($0.level)] \($0.category): \($0.message)" }
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted]) {
+            let outURL = diagDir.appendingPathComponent("ZRE_Diagnostic_Report.json")
+            try? data.write(to: outURL)
+            showToast("Saved Builds/Diagnostics/ZRE_Diagnostic_Report.json")
+        }
+    }
+
+    // MARK: - VFX & Animation Studio
+
+    func loadAnimationAndParticles() {
+        animationClip = bridge.animationClip()
+        particleConfig = bridge.particleConfig()
+    }
+
+    func addKeyframeForSelected(timeSec: Float, easing: String) {
+        guard let selId = selectedEntityId else {
+            showToast("Select an entity first")
+            return
+        }
+        if bridge.addAnimationKeyframe(entityId: selId, timeSec: timeSec, easing: easing) {
+            animationClip = bridge.animationClip()
+            isDirty = bridge.isDirty
+            showToast("Added keyframe @ \(String(format: "%.2fs", timeSec))")
+        }
+    }
+
+    func scrubAnimation(timeSec: Float) {
+        bridge.scrubAnimation(timeSec: timeSec)
+        entities = bridge.sceneTree()
+    }
+
+    func loadParticlePreset(_ preset: String) {
+        if bridge.loadParticlePreset(preset) {
+            particleConfig = bridge.particleConfig()
+            isDirty = bridge.isDirty
+        }
+    }
+
+    func triggerParticleBurst() {
+        let p = selectedEntity?.transform.position ?? [0, 1.2, 0]
+        bridge.burstParticles(x: p[0], y: p[1] + 0.5, z: p[2], count: 32)
     }
 
     func updateProfilerStats(_ stats: ZREProfilerStats) {

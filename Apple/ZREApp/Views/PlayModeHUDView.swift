@@ -4,154 +4,255 @@ struct PlayModeHUDView: View {
     @ObservedObject var store: EditorStore
 
     var body: some View {
-        let tel = store.telemetry
-
         GeometryReader { geo in
-            ZStack(alignment: .topLeading) {
-                // Authored UI Maker HUD Widgets
-                if let screen = store.uiScreen {
-                    ForEach(screen.widgets) { w in
-                        if w.visible {
-                            liveWidgetView(w, tel: tel, canvasSize: geo.size)
+            ZStack {
+                if !store.isPhotoMode && !store.isReplaying {
+                    // Live Authored HUD Widgets
+                    if let ui = store.uiScreen {
+                        ForEach(ui.widgets.filter(\.visible)) { w in
+                            liveWidgetView(w, in: geo.size)
                         }
                     }
-                }
 
-                // Countdown Overlay
-                if let tel, tel.raceState == "Countdown", tel.countdownSec > 0.05 {
-                    VStack {
-                        Spacer()
-                        HStack {
-                            Spacer()
-                            Text("\(Int(ceil(tel.countdownSec)))")
-                                .font(.system(size: 86, weight: .black, design: .rounded))
+                    // Countdown Overlay
+                    if let tel = store.telemetry, tel.raceState == "Countdown" {
+                        VStack(spacing: 6) {
+                            Text("\(max(Int(ceil(tel.countdownSec)), 1))")
+                                .font(.system(size: 84, weight: .black, design: .rounded))
                                 .foregroundColor(ZRETheme.accentAmber)
-                                .shadow(color: .black, radius: 10)
-                            Spacer()
+                            Text("GET READY • KEYBOARD / GAMEPAD")
+                                .font(.headline.weight(.bold))
+                                .foregroundColor(.white)
                         }
-                        Spacer()
+                        .padding(28)
+                        .background(Color.black.opacity(0.65))
+                        .cornerRadius(20)
                     }
-                    .allowsHitTesting(false)
+
+                    // Race Finish Leaderboard
+                    if let tel = store.telemetry, tel.finished {
+                        VStack(spacing: 14) {
+                            Text("RACE COMPLETE")
+                                .font(.title.weight(.black))
+                                .foregroundColor(ZRETheme.accentAmber)
+
+                            ForEach(tel.standings) { r in
+                                HStack {
+                                    Text("#\(r.rank)")
+                                        .font(.headline.monospacedDigit())
+                                        .foregroundColor(r.isPlayer ? ZRETheme.accentGreen : ZRETheme.textSecondary)
+                                        .frame(width: 36, alignment: .leading)
+                                    Text(r.name)
+                                        .font(.subheadline.weight(r.isPlayer ? .bold : .regular))
+                                        .foregroundColor(.white)
+                                    Spacer()
+                                    Text("Lap \(r.lap)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundColor(ZRETheme.textSecondary)
+                                    Text(r.finished ? formatTime(r.finishTimeSec) : String(format: "%.0f km/h", r.speedKmh))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundColor(ZRETheme.accentCyan)
+                                }
+                                .padding(.horizontal, 12)
+                            }
+
+                            HStack(spacing: 12) {
+                                if store.replayInfo?.available == true {
+                                    Button("Watch Replay") { store.startReplay() }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(ZRETheme.accentCyan)
+                                }
+                                Button("Race Again") { store.resetPlayVehicle() }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(ZRETheme.accentGreen)
+                                Button("Return to Editor") { store.stopPlay() }
+                                    .buttonStyle(.bordered)
+                                    .tint(.white)
+                            }
+                            .padding(.top, 6)
+                        }
+                        .padding(22)
+                        .frame(maxWidth: 460)
+                        .background(.ultraThinMaterial)
+                        .cornerRadius(18)
+                        .overlay(RoundedRectangle(cornerRadius: 18).stroke(ZRETheme.border, lineWidth: 1))
+                    }
                 }
 
-                // Race Finished Leaderboard Overlay
-                if let tel, tel.finished {
-                    VStack {
-                        Spacer()
+                // Top-right subtle Photo Mode / Replay launcher + Photo/Replay bottom bars (Zero touch driving controls)
+                VStack {
+                    if !store.isPhotoMode && !store.isReplaying {
                         HStack {
                             Spacer()
-                            VStack(spacing: 12) {
-                                Text("RACE FINISHED!")
-                                    .font(.title.weight(.black))
-                                    .foregroundColor(ZRETheme.accentAmber)
-                                Text("Final Time: \(formatTime(tel.raceClockSec))")
-                                    .font(.headline.monospacedDigit())
-                                    .foregroundColor(.white)
-
-                                ForEach(tel.standings) { st in
-                                    HStack {
-                                        Text("#\(st.rank)").fontWeight(.bold).foregroundColor(ZRETheme.accentCyan)
-                                        Text(st.name).foregroundColor(st.isPlayer ? ZRETheme.accentAmber : .white)
-                                        Spacer()
-                                        Text(st.finished ? formatTime(st.finishTimeSec) : "Lap \(st.lap)")
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundColor(ZRETheme.textSecondary)
-                                    }
-                                    .frame(width: 280)
+                            HStack(spacing: 8) {
+                                Button {
+                                    store.togglePhotoMode()
+                                } label: {
+                                    Label("Photo Mode", systemImage: "camera.fill")
+                                        .font(.caption2.weight(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.black.opacity(0.58))
+                                        .foregroundColor(.white)
+                                        .cornerRadius(8)
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZRETheme.border, lineWidth: 1))
                                 }
 
-                                Button("Return to Editor") { store.stopPlay() }
-                                    .font(.subheadline.weight(.bold))
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 9)
-                                    .background(ZRETheme.accentRed)
-                                    .foregroundColor(.white)
-                                    .cornerRadius(9)
+                                if store.replayInfo?.available == true {
+                                    Button {
+                                        store.startReplay()
+                                    } label: {
+                                        Label("Replay", systemImage: "clock.arrow.circlepath")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(Color.black.opacity(0.58))
+                                            .foregroundColor(ZRETheme.accentCyan)
+                                            .cornerRadius(8)
+                                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(ZRETheme.border, lineWidth: 1))
+                                    }
+                                }
                             }
-                            .padding(24)
-                            .background(.ultraThinMaterial)
-                            .cornerRadius(18)
-                            .overlay(RoundedRectangle(cornerRadius: 18).stroke(ZRETheme.border, lineWidth: 1))
-                            Spacer()
+                            .padding(12)
                         }
-                        Spacer()
                     }
-                }
 
-                // Bottom Multi-Touch Controls
-                VStack {
                     Spacer()
-                    HStack(alignment: .bottom) {
-                        HStack(spacing: 12) {
-                            HoldButtonView(icon: "arrow.left", label: "LEFT", tint: .white) { active in
-                                store.steerInput = active ? -1.0 : 0.0
-                            }
-                            HoldButtonView(icon: "arrow.right", label: "RIGHT", tint: .white) { active in
-                                store.steerInput = active ? 1.0 : 0.0
-                            }
-                        }
 
-                        Spacer()
-
-                        HStack(spacing: 12) {
-                            HoldButtonView(icon: "exclamationmark.octagon.fill", label: "E-BRAKE", tint: ZRETheme.accentAmber) { active in
-                                store.handbrakeInput = active
-                            }
-                            HoldButtonView(icon: "minus.circle.fill", label: "BRAKE", tint: ZRETheme.accentRed) { active in
-                                store.brakeInput = active ? 1.0 : 0.0
-                            }
-                            HoldButtonView(icon: "arrow.up.circle.fill", label: "GAS", tint: ZRETheme.accentGreen) { active in
-                                store.throttleInput = active ? 1.0 : 0.0
-                            }
-                        }
+                    if store.isPhotoMode {
+                        photoModeBar
+                    } else if store.isReplaying {
+                        replayScrubberBar
                     }
-                    .padding(18)
                 }
             }
         }
     }
 
+    private var photoModeBar: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "camera.aperture")
+                .foregroundColor(ZRETheme.accentAmber)
+            Text("PHOTO MODE • Drag to orbit, 2-finger pan, pinch to zoom")
+                .font(.caption.weight(.semibold))
+                .foregroundColor(.white)
+            Spacer()
+            Button {
+                store.capturePhotoModeScreenshot()
+            } label: {
+                Label("Capture PNG", systemImage: "photo.badge.plus")
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(ZRETheme.accentGreen)
+                    .foregroundColor(.black)
+                    .cornerRadius(8)
+            }
+            Button("Exit Photo Mode") {
+                store.togglePhotoMode()
+            }
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(ZRETheme.surfaceElevated)
+            .foregroundColor(.white)
+            .cornerRadius(8)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+        .cornerRadius(14)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZRETheme.border, lineWidth: 1))
+        .padding(18)
+    }
+
+    private var replayScrubberBar: some View {
+        let info = store.replayInfo
+        let minT = info?.minTimeSec ?? 0
+        let maxT = max(info?.maxTimeSec ?? 1, minT + 0.05)
+        let curT = min(max(info?.currentTimeSec ?? minT, minT), maxT)
+        let spd = info?.speed ?? 1.0
+
+        return VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Label("REPLAY", systemImage: "clock.arrow.circlepath")
+                    .font(.caption.weight(.bold))
+                    .foregroundColor(ZRETheme.accentCyan)
+
+                Slider(
+                    value: Binding(
+                        get: { curT },
+                        set: { store.scrubReplay(timeSec: $0) }
+                    ),
+                    in: minT...maxT
+                )
+                .tint(ZRETheme.accentCyan)
+
+                Text(String(format: "%.2fs / %.2fs", curT, maxT))
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(.white)
+                    .frame(width: 110, alignment: .trailing)
+            }
+
+            HStack(spacing: 8) {
+                ForEach([Float(0.25), 0.5, 1.0, 2.0], id: \.self) { rate in
+                    Button(rate == 1.0 ? "1x" : String(format: "%.2gx", rate)) {
+                        store.setReplaySpeed(rate)
+                    }
+                    .font(.caption2.weight(.bold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(abs(spd - rate) < 0.05 ? ZRETheme.accentCyan : ZRETheme.surfaceElevated)
+                    .foregroundColor(abs(spd - rate) < 0.05 ? .black : .white)
+                    .cornerRadius(7)
+                }
+
+                Spacer()
+
+                Button("Exit Replay") {
+                    store.stopReplay()
+                }
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(ZRETheme.accentRed)
+                .foregroundColor(.white)
+                .cornerRadius(8)
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial)
+        .cornerRadius(14)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(ZRETheme.border, lineWidth: 1))
+        .padding(18)
+    }
+
     @ViewBuilder
-    private func liveWidgetView(_ w: ZREUIWidgetModel, tel: ZREVehicleTelemetryModel?, canvasSize: CGSize) -> some View {
-        let px = CGFloat(w.x) * canvasSize.width
-        let py = CGFloat(w.y) * canvasSize.height
-        let pw = CGFloat(w.width) * canvasSize.width
-        let ph = CGFloat(w.height) * canvasSize.height
+    private func liveWidgetView(_ w: ZREUIWidgetModel, in size: CGSize) -> some View {
+        let px = CGFloat(w.x) * size.width
+        let py = CGFloat(w.y) * size.height
+        let pw = max(CGFloat(w.width) * size.width, 60)
+        let ph = max(CGFloat(w.height) * size.height, 34)
+        let tel = store.telemetry
 
         Group {
-            if w.type == "Button" {
-                Button {
-                    switch w.actionBinding {
-                    case "toggleCamera": store.cyclePlayCamera()
-                    case "resetCar": store.resetPlayVehicle()
-                    case "pauseRace": store.togglePausePlay()
-                    default: break
-                    }
-                } label: {
-                    Text(w.text.isEmpty ? w.name : w.text)
-                        .font(.system(size: CGFloat(w.fontSize), weight: .bold))
-                        .foregroundColor(.white)
-                        .frame(width: pw, height: ph)
-                        .background(.ultraThinMaterial)
-                        .cornerRadius(10)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(ZRETheme.border, lineWidth: 1))
-                }
-            } else if w.dataBinding == "rpm" || w.type == "Tachometer" {
-                let frac = min(max(Double(((tel?.rpm ?? 950) - 950) / 6850.0), 0.0), 1.0)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(Int((tel?.rpm ?? 950).rounded())) RPM")
+            if w.dataBinding == "rpm" {
+                let rpmRatio = min(max(Double((tel?.rpm ?? 900) / 8000.0), 0.0), 1.0)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("RPM \(Int(tel?.rpm ?? 900))")
                         .font(.caption2.weight(.bold).monospacedDigit())
                         .foregroundColor(.white)
-                    GeometryReader { g in
+                    GeometryReader { bar in
                         ZStack(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.15))
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(frac > 0.82 ? ZRETheme.accentRed : ZRETheme.accentCyan)
-                                .frame(width: g.size.width * frac)
+                            Capsule().fill(Color.white.opacity(0.15))
+                            Capsule()
+                                .fill(rpmRatio > 0.85 ? ZRETheme.accentRed : ZRETheme.accentGreen)
+                                .frame(width: bar.size.width * rpmRatio)
                         }
                     }
+                    .frame(height: 8)
                 }
-                .padding(7)
+                .padding(8)
                 .frame(width: pw, height: ph)
                 .background(.ultraThinMaterial)
                 .cornerRadius(10)
@@ -196,7 +297,6 @@ struct PlayModeHUDView: View {
                     if dbg.closedLoop { path.closeSubpath() }
                     ctx.stroke(path, with: .color(.white.opacity(0.6)), lineWidth: 3)
 
-                    // Draw player & AI dots
                     for ent in store.entities where ent.vehicle != nil {
                         let mp = toMap(CGPoint(x: Double(ent.transform.position[0]), y: Double(ent.transform.position[2])))
                         let isPlayer = (ent.id == store.telemetry?.vehicleEntityId)
@@ -234,41 +334,5 @@ struct PlayModeHUDView: View {
         let mins = Int(s) / 60
         let rem = s - Float(mins * 60)
         return String(format: "%02d:%05.2f", mins, rem)
-    }
-}
-
-private struct HoldButtonView: View {
-    let icon: String
-    let label: String
-    let tint: Color
-    let onState: (Bool) -> Void
-
-    @State private var isPressed = false
-
-    var body: some View {
-        VStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.title2.weight(.bold))
-            Text(label)
-                .font(.caption2.weight(.bold))
-        }
-        .foregroundColor(isPressed ? .black : tint)
-        .frame(width: 78, height: 70)
-        .background(isPressed ? tint : Color.black.opacity(0.55))
-        .cornerRadius(14)
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(tint.opacity(0.7), lineWidth: 1.5))
-        .gesture(
-            DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    if !isPressed {
-                        isPressed = true
-                        onState(true)
-                    }
-                }
-                .onEnded { _ in
-                    isPressed = false
-                    onState(false)
-                }
-        )
     }
 }

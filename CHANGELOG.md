@@ -1,17 +1,20 @@
 # Changelog
 
+## [0.3.0] - 2026-12-04
+### Added
+- **VFX & Animation Studio (`Engine/Core/Animation.*`, `Particles.*`, `AnimationVFXStudioView.swift`)**: Transform keyframe tracks (`linear`, `easeInOut`, `step`), timeline scrubbing, preset particle emitters (`Tire Smoke`, `Exhaust Flame`, `Sparks`, `Dust`, `Rain`, `Confetti`), live viewport bursts, and live Metal instanced billboard rendering (`particleVertex`/`particleFragment` in `Shaders.metal`).
+- **20 Hz Replay & Photo Mode (`Engine/Core/RaceManager.*`, `PlayModeHUDView.swift`)**: In-session replay frame recording with `0.25x`–`2x` playback & scrubbing, free-orbit camera during Replay and Photo Mode, and lossless PNG capture to `Screenshots/`.
+- **Prefabs & QA Project Validator (`Engine/Core/Project.*`, `Validator.*`)**: Save & instantiate reusable entity prefabs in Hierarchy, plus automated error/warning validation, broken parent reference repair, and diagnostic JSON export.
+- **Renderer Hardware Interface & Standalone Windows/Web Runtimes (`Engine/Renderer/RHI.hpp`, `Runtime/Windows/main_runtime.cpp`, `Engine/Core/Exporter.*`)**: Portable `zre_player.exe` desktop runtime (`--smoke-test` + Win32 OpenGL shell), playable `Builds/WebExport/` (`index.html`, `zre_web_player.js`, `bundle.json`), and `.github/workflows/zre-windows-player.yml`.
+- **Remote Build Worker (`Tools/BuildWorker/server.mjs`, `BuildWorkerService.swift`)**: Zero-dependency Node HTTP worker with `/api/v1/capabilities`, `/api/v1/jobs`, Bearer auth, and secret masking.
+- **Polish & Accessibility (`QuickStartGuideView.swift`, `RaceStudioView.swift`, `TopToolbarView.swift`)**: In-app Quick-Start Guide modal (`?`) and Reduce Motion camera option.
+
+### Changed
+- **Play Test Input (`PlayModeHUDView.swift`, `ZREMetalViewportView.swift`, `ZREInputManager.swift`)**: Completely removed all on-screen touch-screen driving buttons (`GAS`, `BRAKE`, `E-BRAKE`, `LEFT`, `RIGHT`) from Play Test; Play Mode is controlled cleanly via hardware keyboard (`ZREKeyboardMTKView` + `GCKeyboard`) and Bluetooth/MFi `GCController`.
+
 ## [0.2.0] - 2026-12-04
 ### Added
-- **Track Studio (`Engine/Core/Track.*`, `TrackStudioView.swift`)**: Catmull-Rom spline road generator, banking, widths, surface types, curbs, barriers, 5 presets, track validator, and 3D racing-line/checkpoint overlay.
-- **World & Environment Studio (`Engine/Core/World.*`, `WorldStudioView.swift`)**: Time-of-day solar model, 6 weather presets, fog/wetness controls, and track-clearing procedural terrain heightmap.
-- **Race Manager & AI Drivers (`Engine/Core/RaceManager.*`, `RaceStudioView.swift`)**: Countdown/Running/Finished states, sequential checkpoints & lap timing, up to 3 AI drivers running on shared physics, standings leaderboard, and drift score.
-- **Metal Renderer Upgrades (`Shaders.metal`, `ZREMetalRenderer.swift`)**: Directional shadow map pass (3x3 PCF), 8 point lights, embedded glTF baseColor texture loading, dynamic sky/fog/wetness, wireframe mode, and 5 play camera modes.
-- **UI Maker (`Engine/Core/UIScreen.*`, `UIMakerView.swift`, `PlayModeHUDView.swift`)**: Interactive HUD canvas with device frames, safe area overlay, drag-and-drop widgets, templates, and live Play Mode HUD + track minimap.
-- **ZRE Blocks (`Engine/Core/BlockVM.*`, `BlocksStudioView.swift`)**: Visual node/connection graph editor, recipes, validator, pseudocode preview, and sandboxed C++20 interpreter with 256-step infinite-loop guard.
-- **Audio & Input (`ZREAudioEngine.swift`, `ZREInputManager.swift`)**: Real-time `AVAudioEngine` RPM/slip synth + cues, `GCController` gamepad & hardware keyboard controls.
-- **Expanded Toolbox (`ToolboxService.swift`)**: Added `ambientCG` API v3 search, `Kenney` catalog links, and `Sketchfab` Keychain OAuth token support.
-- **ZRE AI Bridge (`ZREMCPServer.swift`, `MCPBridgeView.swift`)**: Native `NWListener` Streamable HTTP MCP server (`2026-07-28` / `2025-03-26`), Keychain bearer token, read-only default permissions, audit log, confirmation modal, and self-test.
-- **Standalone Runtime Exporter (`Engine/Core/Exporter.*`)**: Exports clean `Builds/RuntimeBundle/` excluding editor & MCP, with checksums and `Licenses/ATTRIBUTION.json`.
+- **Track Studio, World Studio, RaceManager & AI Drivers, PBR Shadow Map Renderer, UI Maker, ZRE Blocks VM, AVAudioEngine & InputManager, Expanded Toolbox, Local MCP AI Bridge, and RuntimeBundle Exporter.**
 
 ## [0.1.0] - 2026-12-04
 ### Added

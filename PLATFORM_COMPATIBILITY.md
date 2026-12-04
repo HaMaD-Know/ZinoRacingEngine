@@ -3,14 +3,13 @@
 ## ZRE Editor Application
 | Platform | Status | Graphics API | Notes |
 | --- | --- | --- | --- |
-| **iPadOS 17.0+ (arm64)** | **Supported (Primary)** | Apple Metal (`MTKView`) | Designed for iPad Pro M2 landscape workspace; adapts to compact widths and portrait. Queries `supportsTextureSampleCount(4)` with 1x fallback. |
+| **iPadOS 17.0+ (arm64)** | **Supported (Primary)** | Apple Metal (`MTKView`) | Native Metal PBR + instanced billboard particles, hardware keyboard & `GCController` Play Mode (no touch driving buttons in Play Test). |
 | **iOS 17.0+ (arm64)** | **Compiles** | Apple Metal (`MTKView`) | Universal target (`TARGETED_DEVICE_FAMILY: 1,2`); layout optimized for iPad screen real estate. |
-| **Windows / macOS Editor** | **Not an Editor Target** | — | ZRE's editor is iPad-native; Windows/macOS compile and test the shared C++20 core (`zre_core` / `zre_tests`) and macOS builds the `.ipa`. |
 
-## Exported Game Targets (Runtime)
-| Target | Status | Backend | Worker Requirement |
+## Exported Game Targets & Standalone Runtimes
+| Target | Status | Backend | Delivery / Worker Requirement |
 | --- | --- | --- | --- |
-| **iPadOS / iOS** | **Phase 14–15** | Metal | macOS + Xcode worker |
-| **Android** | **Phase 14–15 Planned** | Vulkan | Android SDK/NDK + Gradle worker |
-| **Windows** | **Phase 14–15 Planned** | D3D12 / Vulkan | Windows toolchain worker |
-| **Web** | **Phase 14–15 Planned** | WebGPU (WASM) | Emscripten / Web toolchain |
+| **iPadOS / iOS** | **CI Verified** | Apple Metal | macOS + Xcode `.github/workflows/zre-ios-ipa.yml` or remote macOS `Tools/BuildWorker` |
+| **Windows Desktop** | **CI & Local Verified** | Win32 OpenGL / C++20 `RHI` | Built natively via CMake (`zre_player.exe`) & `.github/workflows/zre-windows-player.yml` |
+| **Web** | **Export Verified** | WebGPU probe + Canvas2D | Generated directly in `Builds/WebExport/` (`index.html`, `zre_web_player.js`, `bundle.json`) |
+| **Android** | **Worker / Shell Planned** | Vulkan | Requires Android SDK/NDK + Gradle worker on host machine |

@@ -2,6 +2,108 @@ import MetalKit
 import SwiftUI
 import UIKit
 
+final class ZREKeyboardMTKView: MTKView {
+    weak var store: EditorStore?
+    private var activeKeys: Set<UIKeyboardHIDUsage> = []
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var handled = false
+        for press in presses {
+            guard let key = press.key else { continue }
+            activeKeys.insert(key.keyCode)
+            if handleActionShortcut(key.keyCode) {
+                handled = true
+            } else if isDrivingKey(key.keyCode) {
+                handled = true
+            }
+        }
+        syncDrivingKeys()
+        if !handled {
+            super.pressesBegan(presses, with: event)
+        }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var handled = false
+        for press in presses {
+            guard let key = press.key else { continue }
+            activeKeys.remove(key.keyCode)
+            if isDrivingKey(key.keyCode) {
+                handled = true
+            }
+        }
+        syncDrivingKeys()
+        if !handled {
+            super.pressesEnded(presses, with: event)
+        }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        for press in presses {
+            if let key = press.key {
+                activeKeys.remove(key.keyCode)
+            }
+        }
+        syncDrivingKeys()
+        super.pressesCancelled(presses, with: event)
+    }
+
+    private func isDrivingKey(_ code: UIKeyboardHIDUsage) -> Bool {
+        switch code {
+        case .keyboardW, .keyboardUpArrow,
+             .keyboardS, .keyboardDownArrow,
+             .keyboardA, .keyboardLeftArrow,
+             .keyboardD, .keyboardRightArrow,
+             .keyboardSpacebar:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func handleActionShortcut(_ code: UIKeyboardHIDUsage) -> Bool {
+        guard let store, store.isPlaying else { return false }
+        switch code {
+        case .keyboardR:
+            store.resetCarToTrack()
+            return true
+        case .keyboardC:
+            store.cyclePlayCamera()
+            return true
+        case .keyboardP:
+            store.togglePhotoMode()
+            return true
+        case .keyboardEscape:
+            if store.isPhotoMode {
+                store.togglePhotoMode()
+            } else if store.isReplaying {
+                store.stopReplay()
+            } else {
+                store.togglePausePlay()
+            }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func syncDrivingKeys() {
+        guard let store else { return }
+        let up = activeKeys.contains(.keyboardW) || activeKeys.contains(.keyboardUpArrow)
+        let down = activeKeys.contains(.keyboardS) || activeKeys.contains(.keyboardDownArrow)
+        let left = activeKeys.contains(.keyboardA) || activeKeys.contains(.keyboardLeftArrow)
+        let right = activeKeys.contains(.keyboardD) || activeKeys.contains(.keyboardRightArrow)
+        let space = activeKeys.contains(.keyboardSpacebar)
+
+        store.keyThrottle = up ? 1.0 : 0.0
+        store.keyBrake = down ? 1.0 : 0.0
+        store.keySteer = (right ? 1.0 : 0.0) - (left ? 1.0 : 0.0)
+        store.keyHandbrake = space
+    }
+}
+
 struct ZREMetalViewportView: UIViewRepresentable {
     @ObservedObject var store: EditorStore
 
@@ -9,8 +111,9 @@ struct ZREMetalViewportView: UIViewRepresentable {
         Coordinator(store: store)
     }
 
-    func makeUIView(context: Context) -> MTKView {
-        let mtkView = MTKView()
+    func makeUIView(context: Context) -> ZREKeyboardMTKView {
+        let mtkView = ZREKeyboardMTKView()
+        mtkView.store = store
         mtkView.isMultipleTouchEnabled = true
         mtkView.enableSetNeedsDisplay = false
         mtkView.isPaused = false
@@ -21,7 +124,7 @@ struct ZREMetalViewportView: UIViewRepresentable {
             store.renderer = renderer
         }
 
-        // Gestures for touch, Apple Pencil, mouse, and trackpad
+        // Gestures for touch, Apple Pencil, mouse, and trackpad (camera & gizmos only)
         let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.onSingleTap(_:)))
         singleTap.numberOfTapsRequired = 1
 
@@ -49,7 +152,16 @@ struct ZREMetalViewportView: UIViewRepresentable {
         return mtkView
     }
 
-    func updateUIView(_ uiView: MTKView, context: Context) {}
+    func updateUIView(_ uiView: ZREKeyboardMTKView, context: Context) {
+        uiView.store = store
+        if store.isPlaying && !uiView.isFirstResponder {
+            DispatchQueue.main.async {
+                if uiView.window != nil {
+                    uiView.becomeFirstResponder()
+                }
+            }
+        }
+    }
 
     @MainActor
     final class Coordinator: NSObject {

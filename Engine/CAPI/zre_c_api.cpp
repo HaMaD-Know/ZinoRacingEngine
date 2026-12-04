@@ -1,16 +1,19 @@
 #include "CAPI/zre_c_api.h"
 
+#include "Core/Animation.hpp"
 #include "Core/BlockVM.hpp"
 #include "Core/CommandStack.hpp"
 #include "Core/Exporter.hpp"
 #include "Core/Json.hpp"
 #include "Core/Logger.hpp"
 #include "Core/Mesh.hpp"
+#include "Core/Particles.hpp"
 #include "Core/Project.hpp"
 #include "Core/RaceManager.hpp"
 #include "Core/Scene.hpp"
 #include "Core/Track.hpp"
 #include "Core/UIScreen.hpp"
+#include "Core/Validator.hpp"
 #include "Core/World.hpp"
 
 #include <cstdlib>
@@ -25,6 +28,7 @@ struct ZREContext {
     zre::ProjectManager project;
     zre::ProjectStudios studios;
     zre::BlockVM blockVM;
+    zre::ParticleSystem particles;
     zre::RaceManager raceManager;
     std::string lastError;
 };
@@ -57,10 +61,11 @@ extern "C" {
 
 ZREContext* zre_create(void) {
     auto* ctx = new ZREContext();
-    ctx->logger.Info("Core", "ZRE C++20 Engine Core initialized (v0.2.0)");
+    ctx->logger.Info("Core", "ZRE C++20 Engine Core initialized (v0.3.0)");
     ctx->scene.LoadTemplate("Test Track");
-    ctx->project.LoadOrInitStudios("Test Track", ctx->studios, ctx->meshes, ctx->logger);
+    ctx->project.LoadOrInitStudios("Test Track", ctx->scene, ctx->studios, ctx->meshes, ctx->logger);
     ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
+    ctx->particles.SetConfig(ctx->studios.particleConfig);
     ctx->raceManager.SetConfig(ctx->studios.raceConfig);
     return ctx;
 }
@@ -92,8 +97,9 @@ bool zre_project_create(ZREContext* ctx, const char* projectDir, const char* pro
         ctx->lastError = err;
         return false;
     }
-    ctx->project.LoadOrInitStudios(tmpl, ctx->studios, ctx->meshes, ctx->logger);
+    ctx->project.LoadOrInitStudios(tmpl, ctx->scene, ctx->studios, ctx->meshes, ctx->logger);
     ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
+    ctx->particles.SetConfig(ctx->studios.particleConfig);
     ctx->raceManager.SetConfig(ctx->studios.raceConfig);
     ctx->project.SaveStudios(ctx->studios, ctx->logger, err);
     return true;
@@ -108,8 +114,9 @@ bool zre_project_open(ZREContext* ctx, const char* projectDir) {
         ctx->lastError = err;
         return false;
     }
-    ctx->project.LoadOrInitStudios(ctx->project.GetInfo().templateName, ctx->studios, ctx->meshes, ctx->logger);
+    ctx->project.LoadOrInitStudios(ctx->project.GetInfo().templateName, ctx->scene, ctx->studios, ctx->meshes, ctx->logger);
     ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
+    ctx->particles.SetConfig(ctx->studios.particleConfig);
     ctx->raceManager.SetConfig(ctx->studios.raceConfig);
     return true;
 }
@@ -180,8 +187,50 @@ const char* zre_project_export_bundle_json(ZREContext* ctx) {
         ctx->studios.raceConfig,
         ctx->studios.uiScreen,
         ctx->studios.blockGraph,
+        ctx->studios.animationClip,
+        ctx->studios.particleConfig,
         ctx->logger);
     return AllocCString(rep.ToJson());
+}
+
+const char* zre_project_validate_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{\"passed\":false}");
+    auto rep = zre::ProjectValidator::Validate(
+        ctx->project.GetInfo(),
+        ctx->project.GetAssets(),
+        ctx->scene,
+        ctx->studios.track,
+        ctx->studios.blockGraph);
+    return AllocCString(rep.ToJson());
+}
+
+int zre_project_repair_references(ZREContext* ctx) {
+    if (!ctx) return 0;
+    int fixed = zre::ProjectValidator::RepairBrokenReferences(ctx->scene, ctx->logger);
+    if (fixed > 0) ctx->commands.MarkDirty();
+    return fixed;
+}
+
+bool zre_prefab_save(ZREContext* ctx, uint64_t entityId, const char* prefabName) {
+    if (!ctx) return false;
+    std::string err;
+    bool ok = ctx->project.SavePrefab(entityId, prefabName ? prefabName : "", ctx->scene, ctx->logger, err);
+    if (!ok) ctx->lastError = err;
+    return ok;
+}
+
+const char* zre_prefab_list_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("[]");
+    zre::JsonValue arr = zre::JsonValue::MakeArray();
+    for (const auto& p : ctx->project.ListPrefabs()) arr.PushBack(p);
+    return AllocCString(arr.Dump(0));
+}
+
+uint64_t zre_prefab_instantiate(ZREContext* ctx, const char* prefabName) {
+    if (!ctx || !prefabName) return 0;
+    uint64_t id = ctx->project.InstantiatePrefab(prefabName, ctx->scene, ctx->logger);
+    if (id != 0) ctx->commands.MarkDirty();
+    return id;
 }
 
 const char* zre_scene_get_tree_json(ZREContext* ctx) {
@@ -823,7 +872,7 @@ bool zre_world_regenerate_terrain(ZREContext* ctx) {
     return true;
 }
 
-// MARK: - Race Manager & Play Mode
+// MARK: - Race Manager, Play Mode & Replay
 
 const char* zre_race_get_config_json(ZREContext* ctx) {
     if (!ctx) return AllocCString("{}");
@@ -846,12 +895,12 @@ bool zre_play_start(ZREContext* ctx) {
     ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
     return ctx->raceManager.StartSession(
         ctx->scene, ctx->studios.track, ctx->studios.terrain,
-        ctx->studios.environment, ctx->blockVM, ctx->logger);
+        ctx->studios.environment, ctx->blockVM, ctx->particles, ctx->logger);
 }
 
 bool zre_play_stop(ZREContext* ctx) {
     if (!ctx) return false;
-    return ctx->raceManager.StopSession(ctx->scene, ctx->logger);
+    return ctx->raceManager.StopSession(ctx->scene, ctx->particles, ctx->logger);
 }
 
 bool zre_play_is_playing(ZREContext* ctx) {
@@ -870,7 +919,7 @@ void zre_play_step(ZREContext* ctx, float deltaSec) {
     if (!ctx) return;
     ctx->raceManager.Step(
         ctx->scene, ctx->studios.track, ctx->studios.terrain,
-        ctx->studios.environment, ctx->blockVM, deltaSec);
+        ctx->studios.environment, ctx->blockVM, ctx->particles, deltaSec);
 }
 
 void zre_play_set_input(ZREContext* ctx, float throttle, float brake, float steer, bool handbrake) {
@@ -884,6 +933,104 @@ void zre_play_reset_vehicle(ZREContext* ctx) {
 const char* zre_play_get_telemetry_json(ZREContext* ctx) {
     if (!ctx) return AllocCString("{}");
     return AllocCString(ctx->raceManager.GetTelemetryAndStandingsJson(true));
+}
+
+bool zre_replay_start(ZREContext* ctx) {
+    return ctx ? ctx->raceManager.StartReplay() : false;
+}
+
+void zre_replay_stop(ZREContext* ctx) {
+    if (ctx) ctx->raceManager.StopReplay();
+}
+
+void zre_replay_set_speed(ZREContext* ctx, float speed) {
+    if (ctx) ctx->raceManager.SetReplaySpeed(speed);
+}
+
+void zre_replay_scrub(ZREContext* ctx, float timeSec) {
+    if (ctx) ctx->raceManager.ScrubReplay(timeSec, ctx->scene);
+}
+
+const char* zre_replay_get_info_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->raceManager.GetReplayInfoJson());
+}
+
+// MARK: - Animation & Particles/VFX
+
+const char* zre_anim_get_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->studios.animationClip.ToJson().Dump(0));
+}
+
+bool zre_anim_set_json(ZREContext* ctx, const char* jsonText) {
+    if (!ctx || !jsonText) return false;
+    zre::JsonValue j;
+    if (!zre::JsonValue::Parse(jsonText, j)) return false;
+    if (!ctx->studios.animationClip.FromJson(j)) return false;
+    ctx->commands.MarkDirty();
+    return true;
+}
+
+void zre_anim_scrub(ZREContext* ctx, float timeSec) {
+    if (!ctx) return;
+    zre::AnimationSystem::EvaluateClip(ctx->studios.animationClip, timeSec, ctx->scene);
+}
+
+bool zre_anim_add_keyframe(ZREContext* ctx, uint64_t entityId, float timeSec, const char* easing) {
+    if (!ctx) return false;
+    const zre::Entity* ent = ctx->scene.FindEntity(entityId);
+    if (!ent) return false;
+    zre::EasingType e = zre::EasingType::EaseInOut;
+    if (easing && std::string(easing) == "linear") e = zre::EasingType::Linear;
+    else if (easing && std::string(easing) == "step") e = zre::EasingType::Step;
+    zre::AnimationSystem::AddOrUpdateKeyframe(
+        ctx->studios.animationClip, entityId, ent->name, timeSec, ent->transform, e);
+    ctx->commands.MarkDirty();
+    ctx->logger.Info("Animation", "Added keyframe for '" + ent->name + "'");
+    return true;
+}
+
+const char* zre_particles_get_config_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->studios.particleConfig.ToJson().Dump(0));
+}
+
+bool zre_particles_set_config_json(ZREContext* ctx, const char* jsonText) {
+    if (!ctx || !jsonText) return false;
+    zre::JsonValue j;
+    if (!zre::JsonValue::Parse(jsonText, j)) return false;
+    if (!ctx->studios.particleConfig.FromJson(j)) return false;
+    ctx->particles.SetConfig(ctx->studios.particleConfig);
+    ctx->commands.MarkDirty();
+    return true;
+}
+
+bool zre_particles_load_preset(ZREContext* ctx, const char* presetName) {
+    if (!ctx || !presetName) return false;
+    ctx->studios.particleConfig = zre::ParticleEmitterConfig::FromPreset(presetName);
+    ctx->particles.SetConfig(ctx->studios.particleConfig);
+    ctx->commands.MarkDirty();
+    return true;
+}
+
+void zre_particles_burst_preview(ZREContext* ctx, float x, float y, float z, int count) {
+    if (!ctx) return;
+    ctx->particles.EmitBurst({x, y, z}, {0, 1.5f, 0}, count, ctx->studios.particleConfig);
+}
+
+void zre_particles_step(ZREContext* ctx, float deltaSec) {
+    if (!ctx) return;
+    ctx->particles.Step(deltaSec);
+}
+
+bool zre_particles_get_render_data(ZREContext* ctx, const ZREParticleInstance** outPtr, uint32_t* outCount) {
+    if (!ctx || !outPtr || !outCount) return false;
+    const auto& list = ctx->particles.GetRenderInstances();
+    static_assert(sizeof(ZREParticleInstance) == sizeof(zre::ParticleInstance), "Particle ABI mismatch");
+    *outPtr = list.empty() ? nullptr : reinterpret_cast<const ZREParticleInstance*>(list.data());
+    *outCount = static_cast<uint32_t>(list.size());
+    return true;
 }
 
 // MARK: - UI Maker

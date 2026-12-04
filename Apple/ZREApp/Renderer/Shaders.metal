@@ -40,6 +40,12 @@ struct GizmoVertexOut {
     float4 color;
 };
 
+struct ParticleVertexOut {
+    float4 clipPos [[position]];
+    float2 quadUV;
+    float4 color;
+};
+
 // MARK: - Shadow Depth Pass
 
 vertex float4 shadowVertex(MeshVertexIn in [[stage_in]],
@@ -321,4 +327,41 @@ vertex GizmoVertexOut gizmoVertex(GizmoVertexIn in [[stage_in]],
 
 fragment float4 gizmoFragment(GizmoVertexOut in [[stage_in]]) {
     return in.color;
+}
+
+// MARK: - Instanced Camera-Facing Particle Billboards
+
+vertex ParticleVertexOut particleVertex(uint vid [[vertex_id]],
+                                        uint iid [[instance_id]],
+                                        device const ZREParticleGPU* particles [[buffer(0)]],
+                                        constant ZREFrameUniforms& frame [[buffer(1)]]) {
+    const float2 offsets[6] = {
+        float2(-0.5, -0.5), float2( 0.5, -0.5), float2( 0.5,  0.5),
+        float2(-0.5, -0.5), float2( 0.5,  0.5), float2(-0.5,  0.5)
+    };
+    const float2 uvs[6] = {
+        float2(0.0, 0.0), float2(1.0, 0.0), float2(1.0, 1.0),
+        float2(0.0, 0.0), float2(1.0, 1.0), float2(0.0, 1.0)
+    };
+
+    ZREParticleGPU p = particles[iid];
+    float2 off = offsets[vid] * p.posSize.w;
+    float3 worldPos = p.posSize.xyz
+                    + frame.cameraRight.xyz * off.x
+                    + frame.cameraUp.xyz * off.y;
+
+    ParticleVertexOut out;
+    out.clipPos = frame.viewProjMatrix * float4(worldPos, 1.0);
+    out.quadUV = uvs[vid];
+    out.color = p.color;
+    return out;
+}
+
+fragment float4 particleFragment(ParticleVertexOut in [[stage_in]]) {
+    float2 centered = in.quadUV * 2.0 - 1.0;
+    float r2 = dot(centered, centered);
+    if (r2 > 1.0) discard_fragment();
+    float soft = (1.0 - r2);
+    soft = soft * soft;
+    return float4(in.color.rgb, in.color.a * soft);
 }

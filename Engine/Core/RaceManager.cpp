@@ -44,11 +44,17 @@ bool RaceManager::StartSession(Scene& scene,
                                const TerrainConfig& terrain,
                                EnvironmentSettings& env,
                                BlockVM& blockVM,
+                               ParticleSystem& particles,
                                Logger& logger) {
     if (playing_) return true;
     editorSnapshot_ = scene.ToJson();
     playing_ = true;
     paused_ = false;
+    replaying_ = false;
+    replayFrames_.clear();
+    replayRecordAccum_ = 0.0f;
+    replayTimeSec_ = 0.0f;
+    particles.Clear();
     accumulator_ = 0.0f;
     raceClockSec_ = 0.0f;
     boostTimerSec_ = 0.0f;
@@ -160,13 +166,16 @@ bool RaceManager::StartSession(Scene& scene,
     return true;
 }
 
-bool RaceManager::StopSession(Scene& scene, Logger& logger) {
+bool RaceManager::StopSession(Scene& scene, ParticleSystem& particles, Logger& logger) {
     if (!playing_) return false;
     scene.FromJson(editorSnapshot_);
     playing_ = false;
     paused_ = false;
+    replaying_ = false;
     state_ = RaceState::Setup;
     racers_.clear();
+    replayFrames_.clear();
+    particles.Clear();
     pendingAudioCues_.clear();
     pendingToasts_.clear();
     logger.Info("Race", "Stopped play session; editor scene restored");
@@ -203,15 +212,24 @@ void RaceManager::Step(Scene& scene,
                        const TerrainConfig& terrain,
                        EnvironmentSettings& env,
                        BlockVM& blockVM,
+                       ParticleSystem& particles,
                        float deltaSec) {
-    if (!playing_ || paused_) return;
+    if (!playing_) return;
+    if (replaying_) {
+        if (!paused_) {
+            StepReplay(deltaSec, scene);
+        }
+        return;
+    }
+    if (paused_) return;
     float clamped = std::clamp(deltaSec, 0.0f, 0.1f);
     accumulator_ += clamped;
     constexpr float kFixedDt = 1.0f / 60.0f;
     while (accumulator_ >= kFixedDt) {
-        FixedTick(scene, track, terrain, env, blockVM, kFixedDt);
+        FixedTick(scene, track, terrain, env, blockVM, particles, kFixedDt);
         accumulator_ -= kFixedDt;
     }
+    particles.Step(clamped);
 }
 
 void RaceManager::ApplyBlockEffects(const BlockExecutionEffects& fx, EnvironmentSettings& env) {
@@ -278,6 +296,7 @@ void RaceManager::SimulateVehicle(RacerState& r,
                                   const VehicleInput& inp,
                                   const TerrainConfig& terrain,
                                   const EnvironmentSettings& env,
+                                  ParticleSystem& particles,
                                   float dt) {
     VehicleComponent vc = ent.vehicle.value_or(VehicleComponent{});
     float mass = std::max(vc.massKg, 200.0f);
@@ -344,6 +363,10 @@ void RaceManager::SimulateVehicle(RacerState& r,
             float clampedLat = std::copysign(maxLat, latSigned);
             ent.transform.position.x = nearest.position.x + nearest.right.x * clampedLat;
             ent.transform.position.z = nearest.position.z + nearest.right.z * clampedLat;
+            if (speed > 8.0f) {
+                particles.EmitBurst(ent.transform.position + Vec3{0, 0.45f, 0}, -r.velocity * 0.25f, 4,
+                                    ParticleEmitterConfig::FromPreset("Sparks"));
+            }
             // Dampen outward velocity on barrier scrape
             r.velocity *= 0.82f;
         }
@@ -376,6 +399,16 @@ void RaceManager::SimulateVehicle(RacerState& r,
 
     if (r.slipRatio > 0.22f && r.speedKmh > 25.0f) {
         r.driftScore += r.slipRatio * r.speedKmh * dt * 1.5f;
+        particles.EmitBurst(ent.transform.position - newFwd * 1.3f + Vec3{0, 0.18f, 0}, {0, 0.8f, 0}, 1,
+                            ParticleEmitterConfig::FromPreset("Tire Smoke"));
+    }
+    if (r.isPlayer && boostTimerSec_ > 0.0f) {
+        particles.EmitBurst(ent.transform.position - newFwd * 2.15f + Vec3{0, 0.35f, 0}, -newFwd * 4.0f, 2,
+                            ParticleEmitterConfig::FromPreset("Exhaust Flame"));
+    }
+    if (r.isPlayer && env.weather == "Rain") {
+        particles.EmitBurst(ent.transform.position + newFwd * 8.0f + Vec3{0, 8.5f, 0}, {0, -14.0f, 0}, 3,
+                            ParticleEmitterConfig::FromPreset("Rain"));
     }
 }
 
@@ -384,6 +417,7 @@ void RaceManager::FixedTick(Scene& scene,
                             const TerrainConfig& terrain,
                             EnvironmentSettings& env,
                             BlockVM& blockVM,
+                            ParticleSystem& particles,
                             float dt) {
     (void)track;
     if (state_ == RaceState::Countdown) {
@@ -446,7 +480,7 @@ void RaceManager::FixedTick(Scene& scene,
             }
         }
 
-        SimulateVehicle(r, *ent, inp, terrain, env, dt);
+        SimulateVehicle(r, *ent, inp, terrain, env, particles, dt);
 
         // Player speed threshold block trigger
         if (r.isPlayer && !highSpeedTriggered_ && r.speedKmh > 130.0f) {
@@ -523,6 +557,89 @@ void RaceManager::FixedTick(Scene& scene,
     }
 
     UpdateStandings();
+
+    replayRecordAccum_ += dt;
+    if (replayRecordAccum_ >= 0.05f) {
+        replayRecordAccum_ = 0.0f;
+        RecordReplayFrame(scene);
+    }
+}
+
+void RaceManager::RecordReplayFrame(const Scene& scene) {
+    if (replayFrames_.size() >= 1200) {
+        replayFrames_.erase(replayFrames_.begin());
+    }
+    ReplayFrame rf;
+    rf.timeSec = raceClockSec_;
+    for (const auto& r : racers_) {
+        if (const Entity* e = scene.FindEntity(r.entityId)) {
+            rf.racers.push_back({r.entityId, e->transform.position, r.yawRad, r.speedKmh});
+        }
+    }
+    replayFrames_.push_back(std::move(rf));
+}
+
+bool RaceManager::StartReplay() {
+    if (!playing_ || replayFrames_.size() < 2) return false;
+    replaying_ = true;
+    paused_ = false;
+    replayTimeSec_ = replayFrames_.front().timeSec;
+    return true;
+}
+
+void RaceManager::StopReplay() {
+    replaying_ = false;
+}
+
+void RaceManager::ScrubReplay(float timeSec, Scene& scene) {
+    if (replayFrames_.empty()) return;
+    float minT = replayFrames_.front().timeSec;
+    float maxT = replayFrames_.back().timeSec;
+    replayTimeSec_ = std::clamp(timeSec, minT, maxT);
+
+    size_t idx0 = 0;
+    for (size_t i = 0; i + 1 < replayFrames_.size(); ++i) {
+        if (replayTimeSec_ >= replayFrames_[i].timeSec && replayTimeSec_ <= replayFrames_[i + 1].timeSec) {
+            idx0 = i;
+            break;
+        }
+    }
+    size_t idx1 = std::min(idx0 + 1, replayFrames_.size() - 1);
+    const auto& f0 = replayFrames_[idx0];
+    const auto& f1 = replayFrames_[idx1];
+    float span = std::max(f1.timeSec - f0.timeSec, 1e-4f);
+    float u = std::clamp((replayTimeSec_ - f0.timeSec) / span, 0.0f, 1.0f);
+
+    for (size_t rIdx = 0; rIdx < f0.racers.size(); ++rIdx) {
+        const auto& s0 = f0.racers[rIdx];
+        ReplayRacerSample s1 = (rIdx < f1.racers.size() && f1.racers[rIdx].entityId == s0.entityId) ? f1.racers[rIdx] : s0;
+        if (Entity* ent = scene.FindEntity(s0.entityId)) {
+            ent->transform.position = Lerp(s0.position, s1.position, u);
+            float yaw = s0.yawRad + (s1.yawRad - s0.yawRad) * u;
+            ent->transform.rotationDeg.y = yaw * kRadToDeg;
+        }
+    }
+}
+
+void RaceManager::StepReplay(float deltaSec, Scene& scene) {
+    if (!replaying_ || replayFrames_.empty()) return;
+    replayTimeSec_ += deltaSec * replaySpeed_;
+    if (replayTimeSec_ > replayFrames_.back().timeSec) {
+        replayTimeSec_ = replayFrames_.front().timeSec;
+    }
+    ScrubReplay(replayTimeSec_, scene);
+}
+
+std::string RaceManager::GetReplayInfoJson() const {
+    JsonValue j = JsonValue::MakeObject();
+    j["available"] = replayFrames_.size() >= 2;
+    j["replaying"] = replaying_;
+    j["frameCount"] = static_cast<int>(replayFrames_.size());
+    j["minTimeSec"] = replayFrames_.empty() ? 0.0f : replayFrames_.front().timeSec;
+    j["maxTimeSec"] = replayFrames_.empty() ? 0.0f : replayFrames_.back().timeSec;
+    j["currentTimeSec"] = replayTimeSec_;
+    j["speed"] = replaySpeed_;
+    return j.Dump(0);
 }
 
 void RaceManager::UpdateStandings() {

@@ -34,6 +34,9 @@ struct HomeView: View {
             .sheet(isPresented: $showDiagnostics) {
                 diagnosticsSheet
             }
+            .sheet(isPresented: $store.showHelpGuide) {
+                QuickStartGuideView()
+            }
             .onAppear {
                 store.refreshRecentProjects()
             }
@@ -53,12 +56,25 @@ struct HomeView: View {
                 Text("ZRE — Zino Racing Engine")
                     .font(.system(size: 26, weight: .bold))
                     .foregroundColor(ZRETheme.textPrimary)
-                Text("Built for Racing. Designed for Creation.  •  Native iPadOS Metal Engine v0.1.0")
+                Text("Built for Racing. Designed for Creation.  •  Native iPadOS Metal Engine v0.3.0")
                     .font(.subheadline)
                     .foregroundColor(ZRETheme.textSecondary)
             }
 
             Spacer()
+
+            Button {
+                store.showHelpGuide = true
+            } label: {
+                Label("Quick Start", systemImage: "questionmark.circle")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(ZRETheme.surfaceElevated)
+                    .foregroundColor(ZRETheme.accentCyan)
+                    .cornerRadius(10)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(ZRETheme.border, lineWidth: 1))
+            }
 
             Button {
                 showDiagnostics = true

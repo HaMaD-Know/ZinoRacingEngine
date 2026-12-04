@@ -2,6 +2,7 @@
 
 #include "Core/BlockVM.hpp"
 #include "Core/Logger.hpp"
+#include "Core/Particles.hpp"
 #include "Core/Scene.hpp"
 #include "Core/Track.hpp"
 #include "Core/VehicleRuntime.hpp"
@@ -58,6 +59,18 @@ struct RacerState {
     int rank = 1;
 };
 
+struct ReplayRacerSample {
+    uint64_t entityId = 0;
+    Vec3 position{0, 0, 0};
+    float yawRad = 0.0f;
+    float speedKmh = 0.0f;
+};
+
+struct ReplayFrame {
+    float timeSec = 0.0f;
+    std::vector<ReplayRacerSample> racers;
+};
+
 class RaceManager {
 public:
     void SetConfig(const RaceConfig& cfg) { config_ = cfg; }
@@ -68,9 +81,10 @@ public:
                       const TerrainConfig& terrain,
                       EnvironmentSettings& env,
                       BlockVM& blockVM,
+                      ParticleSystem& particles,
                       Logger& logger);
 
-    bool StopSession(Scene& scene, Logger& logger);
+    bool StopSession(Scene& scene, ParticleSystem& particles, Logger& logger);
     void SetPaused(bool paused);
     bool IsPlaying() const { return playing_; }
     bool IsPaused() const { return paused_; }
@@ -84,7 +98,17 @@ public:
               const TerrainConfig& terrain,
               EnvironmentSettings& env,
               BlockVM& blockVM,
+              ParticleSystem& particles,
               float deltaSec);
+
+    // Replay Controls
+    bool StartReplay();
+    void StopReplay();
+    bool IsReplaying() const { return replaying_; }
+    void SetReplaySpeed(float speed) { replaySpeed_ = std::clamp(speed, 0.25f, 2.0f); }
+    void ScrubReplay(float timeSec, Scene& scene);
+    void StepReplay(float deltaSec, Scene& scene);
+    std::string GetReplayInfoJson() const;
 
     std::string GetTelemetryAndStandingsJson(bool drainCues = true);
 
@@ -110,6 +134,13 @@ private:
     float boostMultiplier_ = 1.0f;
     bool highSpeedTriggered_ = false;
 
+    // Replay ring buffer (up to 60s @ 20Hz = 1200 frames)
+    std::vector<ReplayFrame> replayFrames_;
+    float replayRecordAccum_ = 0.0f;
+    bool replaying_ = false;
+    float replayTimeSec_ = 0.0f;
+    float replaySpeed_ = 1.0f;
+
     Vec3 chaseCamPos_{0, 3, -8};
     Vec3 chaseCamTarget_{0, 1, 0};
 
@@ -121,6 +152,7 @@ private:
                    const TerrainConfig& terrain,
                    EnvironmentSettings& env,
                    BlockVM& blockVM,
+                   ParticleSystem& particles,
                    float dt);
 
     VehicleInput ComputeAIInput(const RacerState& ai, size_t aiIndex) const;
@@ -129,10 +161,12 @@ private:
                          const VehicleInput& inp,
                          const TerrainConfig& terrain,
                          const EnvironmentSettings& env,
+                         ParticleSystem& particles,
                          float dt);
     void ApplyBlockEffects(const BlockExecutionEffects& fx, EnvironmentSettings& env);
     void UpdateStandings();
     void UpdateChaseCamera(const Entity& playerEnt, const RacerState& playerState, float dt);
+    void RecordReplayFrame(const Scene& scene);
 };
 
 } // namespace zre

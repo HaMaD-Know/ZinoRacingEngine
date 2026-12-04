@@ -26,6 +26,12 @@ typedef struct ZREMeshView {
     float boundsMax[3];
 } ZREMeshView;
 
+typedef struct ZREParticleInstance {
+    float pos[3];
+    float size;
+    float color[4];
+} ZREParticleInstance;
+
 // Lifecycle
 ZREContext* zre_create(void);
 void zre_destroy(ZREContext* ctx);
@@ -44,6 +50,13 @@ bool zre_project_is_dirty(ZREContext* ctx);
 bool zre_project_set_graphics_preset(ZREContext* ctx, const char* presetName);
 const char* zre_project_get_info_json(ZREContext* ctx);
 const char* zre_project_export_bundle_json(ZREContext* ctx);
+const char* zre_project_validate_json(ZREContext* ctx);
+int zre_project_repair_references(ZREContext* ctx);
+
+// Prefabs
+bool zre_prefab_save(ZREContext* ctx, uint64_t entityId, const char* prefabName);
+const char* zre_prefab_list_json(ZREContext* ctx);
+uint64_t zre_prefab_instantiate(ZREContext* ctx, const char* prefabName);
 
 // Scene & Entities
 const char* zre_scene_get_tree_json(ZREContext* ctx);
@@ -127,7 +140,7 @@ bool zre_world_set_json(ZREContext* ctx, const char* jsonText);
 bool zre_world_apply_weather(ZREContext* ctx, const char* weatherPreset);
 bool zre_world_regenerate_terrain(ZREContext* ctx);
 
-// Race Manager & Play Mode
+// Race Manager, Play Mode & Replay
 const char* zre_race_get_config_json(ZREContext* ctx);
 bool zre_race_set_config_json(ZREContext* ctx, const char* jsonText);
 bool zre_play_start(ZREContext* ctx);
@@ -139,6 +152,25 @@ void zre_play_step(ZREContext* ctx, float deltaSec);
 void zre_play_set_input(ZREContext* ctx, float throttle, float brake, float steer, bool handbrake);
 void zre_play_reset_vehicle(ZREContext* ctx);
 const char* zre_play_get_telemetry_json(ZREContext* ctx);
+
+bool zre_replay_start(ZREContext* ctx);
+void zre_replay_stop(ZREContext* ctx);
+void zre_replay_set_speed(ZREContext* ctx, float speed);
+void zre_replay_scrub(ZREContext* ctx, float timeSec);
+const char* zre_replay_get_info_json(ZREContext* ctx);
+
+// Animation & Particles/VFX
+const char* zre_anim_get_json(ZREContext* ctx);
+bool zre_anim_set_json(ZREContext* ctx, const char* jsonText);
+void zre_anim_scrub(ZREContext* ctx, float timeSec);
+bool zre_anim_add_keyframe(ZREContext* ctx, uint64_t entityId, float timeSec, const char* easing);
+
+const char* zre_particles_get_config_json(ZREContext* ctx);
+bool zre_particles_set_config_json(ZREContext* ctx, const char* jsonText);
+bool zre_particles_load_preset(ZREContext* ctx, const char* presetName);
+void zre_particles_burst_preview(ZREContext* ctx, float x, float y, float z, int count);
+void zre_particles_step(ZREContext* ctx, float deltaSec);
+bool zre_particles_get_render_data(ZREContext* ctx, const ZREParticleInstance** outPtr, uint32_t* outCount);
 
 // UI Maker
 const char* zre_ui_get_json(ZREContext* ctx);

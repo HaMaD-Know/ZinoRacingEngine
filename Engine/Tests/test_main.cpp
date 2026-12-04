@@ -297,8 +297,67 @@ static int TestProjectSceneRaceAndExport() {
     // Verify AI car #1 actually moved under shared physics
     CHECK(tel.Get("standings").AsArray()[1].Get("speedKmh").AsFloat() > 15.0f);
 
+    // v0.3.0: Replay recording & scrubbing while active in play session
+    CHECK(zre_replay_start(ctx2));
+    zre_replay_set_speed(ctx2, 0.5f);
+    zre_replay_scrub(ctx2, 0.25f);
+    const char* repInfoStr = zre_replay_get_info_json(ctx2);
+    zre::JsonValue repInfo;
+    CHECK(zre::JsonValue::Parse(repInfoStr, repInfo));
+    zre_free_string(repInfoStr);
+    CHECK(repInfo.Get("available").AsBool());
+    CHECK(repInfo.Get("replaying").AsBool());
+    CHECK(repInfo.Get("frameCount").AsInt() >= 2);
+    zre_replay_stop(ctx2);
+
     CHECK(zre_play_stop(ctx2));
     CHECK(!zre_play_is_playing(ctx2));
+
+    // v0.3.0: Verify WebExport was generated alongside RuntimeBundle
+    CHECK(fs::exists(projDir / "Builds/WebExport/index.html"));
+    CHECK(fs::exists(projDir / "Builds/WebExport/zre_web_player.js"));
+    CHECK(fs::exists(projDir / "Builds/WebExport/bundle.json"));
+
+    // v0.3.0: Animation keyframe & scrub
+    CHECK(zre_anim_add_keyframe(ctx2, cubeId, 0.0f, "EaseInOut"));
+    CHECK(zre_entity_set_transform(ctx2, cubeId, 10.0f, 3.0f, 2.0f, 0, 90.0f, 0, 1, 1, 1, false));
+    CHECK(zre_anim_add_keyframe(ctx2, cubeId, 2.0f, "Linear"));
+    zre_anim_scrub(ctx2, 1.0f);
+    const char* animJsonStr = zre_anim_get_json(ctx2);
+    zre::JsonValue animJ;
+    CHECK(zre::JsonValue::Parse(animJsonStr, animJ));
+    zre_free_string(animJsonStr);
+    CHECK(animJ.Get("tracks").AsArray().size() >= 1);
+
+    // v0.3.0: Particle preset, burst & GPU render buffer
+    CHECK(zre_particles_load_preset(ctx2, "Boost Flame"));
+    zre_particles_burst_preview(ctx2, 0.0f, 1.0f, 0.0f, 16);
+    zre_particles_step(ctx2, 0.05f);
+    const ZREParticleInstance* pPtr = nullptr;
+    uint32_t pCount = 0;
+    CHECK(zre_particles_get_render_data(ctx2, &pPtr, &pCount));
+    CHECK(pCount >= 16);
+
+    // v0.3.0: Prefab save, list & instantiate
+    CHECK(zre_prefab_save(ctx2, cubeId, "TestBarrierPrefab"));
+    const char* prefListStr = zre_prefab_list_json(ctx2);
+    zre::JsonValue prefList;
+    CHECK(zre::JsonValue::Parse(prefListStr, prefList));
+    zre_free_string(prefListStr);
+    CHECK(prefList.AsArray().size() >= 1);
+    uint64_t instId = zre_prefab_instantiate(ctx2, "TestBarrierPrefab");
+    CHECK(instId != 0 && instId != cubeId);
+
+    // v0.3.0: Project Validator & Repair
+    const char* qaStr = zre_project_validate_json(ctx2);
+    zre::JsonValue qaJ;
+    CHECK(zre::JsonValue::Parse(qaStr, qaJ));
+    zre_free_string(qaStr);
+    CHECK(qaJ.Has("passed"));
+    CHECK(qaJ.Get("passed").AsBool());
+    CHECK(qaJ.Has("errors"));
+    CHECK(qaJ.Has("warnings"));
+    CHECK(zre_project_repair_references(ctx2) >= 0);
 
     zre_destroy(ctx2);
     fs::remove_all(tempRoot, ec);
@@ -312,6 +371,6 @@ int main() {
     if (TestTrackAndWorld() != 0) return 1;
     if (TestUIAndBlockVM() != 0) return 1;
     if (TestProjectSceneRaceAndExport() != 0) return 1;
-    std::cout << "ALL ZRE v0.2.0 CORE TESTS PASSED\n";
+    std::cout << "ALL ZRE v0.3.0 CORE TESTS PASSED\n";
     return 0;
 }

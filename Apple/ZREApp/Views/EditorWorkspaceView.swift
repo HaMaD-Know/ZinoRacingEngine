@@ -72,6 +72,9 @@ struct EditorWorkspaceView: View {
                                 case .race:
                                     RaceStudioView(store: store)
                                         .frame(width: 300)
+                                case .vfxAnim:
+                                    AnimationVFXStudioView(store: store)
+                                        .frame(width: 310)
                                 default:
                                     EmptyView()
                                 }
@@ -90,6 +93,9 @@ struct EditorWorkspaceView: View {
         .focusable()
         .onKeyPress(phases: [.down, .up]) { press in
             handleKeyPress(press)
+        }
+        .sheet(isPresented: $store.showHelpGuide) {
+            QuickStartGuideView()
         }
         .sheet(isPresented: $store.showImportPicker) {
             DocumentPickerView(
@@ -143,13 +149,23 @@ struct EditorWorkspaceView: View {
                 store.keySteer = down ? 1.0 : 0.0
                 return .handled
             case .space:
-                store.handbrakeInput = down
+                store.keyHandbrake = down
                 return .handled
             case KeyEquivalent("r"), KeyEquivalent("R"):
                 if down { store.resetPlayVehicle() }
                 return .handled
             case KeyEquivalent("c"), KeyEquivalent("C"):
                 if down { store.cyclePlayCamera() }
+                return .handled
+            case KeyEquivalent("p"), KeyEquivalent("P"):
+                if down { store.togglePhotoMode() }
+                return .handled
+            case .escape:
+                if down {
+                    if store.isPhotoMode { store.togglePhotoMode() }
+                    else if store.isReplaying { store.stopReplay() }
+                    else { store.togglePausePlay() }
+                }
                 return .handled
             default:
                 return .ignored

@@ -3,12 +3,17 @@ import UIKit
 
 struct BottomDrawerView: View {
     @ObservedObject var store: EditorStore
+    @ObservedObject private var buildWorker: BuildWorkerService
     @StateObject private var toolbox = ToolboxService()
     @State private var assetMode: Int = 0
     @State private var logFilter: String = "all"
     @State private var logSearch: String = ""
     @State private var sketchfabTokenDraft: String = ""
-    @State private var remoteWorkerURL: String = ""
+
+    init(store: EditorStore) {
+        self.store = store
+        self._buildWorker = ObservedObject(wrappedValue: store.buildWorker)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -433,28 +438,80 @@ struct BottomDrawerView: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(ZRETheme.border, lineWidth: 1))
     }
 
-    // MARK: - Build Center Tab
+    // MARK: - Build Center, QA Validator & Remote Build Worker
 
     private var buildCenterTab: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
                     Button {
                         store.runRuntimeBundleExport()
                     } label: {
-                        Label("Validate & Export Standalone Runtime Bundle", systemImage: "shippingbox.and.arrow.backward.fill")
+                        Label("Export RuntimeBundle + WebExport", systemImage: "shippingbox.and.arrow.backward.fill")
                             .font(.caption.weight(.bold))
-                            .padding(.horizontal, 14)
+                            .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(ZRETheme.accentRed)
                             .foregroundColor(.white)
                             .cornerRadius(8)
                     }
 
-                    TextField("Optional Remote Build Worker URL (https://...)", text: $remoteWorkerURL)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.caption)
-                        .frame(maxWidth: 320)
+                    Button {
+                        store.runProjectValidation()
+                    } label: {
+                        Label("Run Project QA Validator", systemImage: "checkmark.shield.fill")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(ZRETheme.accentCyan.opacity(0.22))
+                            .foregroundColor(ZRETheme.accentCyan)
+                            .cornerRadius(8)
+                    }
+
+                    if let qa = store.validationReport, !qa.passed || qa.brokenParentCount > 0 {
+                        Button {
+                            store.repairProjectReferences()
+                        } label: {
+                            Label("Repair Broken Refs", systemImage: "wrench.and.screwdriver.fill")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(ZRETheme.accentAmber.opacity(0.22))
+                                .foregroundColor(ZRETheme.accentAmber)
+                                .cornerRadius(8)
+                        }
+                    }
+
+                    Button {
+                        store.exportDiagnosticBundle()
+                    } label: {
+                        Label("Export Diagnostics", systemImage: "doc.text.magnifyingglass")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 8)
+                            .background(ZRETheme.surfaceElevated)
+                            .foregroundColor(ZRETheme.textPrimary)
+                            .cornerRadius(8)
+                    }
+                }
+
+                if let qa = store.validationReport {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(qa.passed
+                             ? "QA Passed • Entities: \(qa.entityCount) • Assets: \(qa.assetCount) • Warnings: \(qa.warnings.count)"
+                             : "QA Failed • Errors: \(qa.errors.count) • Broken Parents: \(qa.brokenParentCount) • Missing Assets: \(qa.missingAssetFileCount)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(qa.passed ? ZRETheme.accentGreen : ZRETheme.accentRed)
+                        ForEach(qa.errors.prefix(4), id: \.self) { err in
+                            Text("• Error: \(err)").font(.caption2).foregroundColor(ZRETheme.accentRed)
+                        }
+                        ForEach(qa.warnings.prefix(3), id: \.self) { warn in
+                            Text("• Warning: \(warn)").font(.caption2).foregroundColor(ZRETheme.accentAmber)
+                        }
+                    }
+                    .padding(8)
+                    .background(ZRETheme.surfaceElevated)
+                    .cornerRadius(8)
                 }
 
                 if let rep = store.lastExportReport {
@@ -465,9 +522,14 @@ struct BottomDrawerView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundColor(rep.success ? ZRETheme.accentGreen : ZRETheme.accentRed)
                         if rep.success {
-                            Text("Path: \(rep.outputDir)")
+                            Text("Bundle Path: \(rep.outputDir)")
                                 .font(.caption2.monospaced())
                                 .foregroundColor(ZRETheme.textSecondary)
+                            if let webDir = rep.webExportDir, !webDir.isEmpty {
+                                Text("Playable WebExport: \(webDir)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundColor(ZRETheme.accentCyan)
+                            }
                         }
                     }
                     .padding(8)
@@ -475,11 +537,77 @@ struct BottomDrawerView: View {
                     .cornerRadius(8)
                 }
 
+                // Remote Build Worker
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("REMOTE BUILD WORKER (Tools/BuildWorker/server.mjs)")
+                        .font(.caption2.weight(.bold))
+                        .foregroundColor(ZRETheme.accentCyan)
+
+                    HStack(spacing: 8) {
+                        TextField("Worker URL (http://host:8420)", text: $buildWorker.workerURL)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                            .frame(maxWidth: 260)
+
+                        SecureField("Optional Bearer Token", text: $buildWorker.bearerToken)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                            .frame(maxWidth: 180)
+
+                        Button {
+                            Task { await buildWorker.probeCapabilities() }
+                        } label: {
+                            Label(buildWorker.isBusy ? "Working..." : "Probe Worker", systemImage: "network")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(ZRETheme.accentCyan)
+                                .foregroundColor(.black)
+                                .cornerRadius(7)
+                        }
+                        .disabled(buildWorker.isBusy)
+                    }
+
+                    Text(buildWorker.statusMessage)
+                        .font(.caption2)
+                        .foregroundColor(buildWorker.capabilities != nil ? ZRETheme.accentGreen : ZRETheme.textSecondary)
+
+                    if let caps = buildWorker.capabilities, !caps.supportedTargets.isEmpty {
+                        HStack(spacing: 8) {
+                            ForEach(caps.supportedTargets, id: \.self) { target in
+                                Button("Build \(target)") {
+                                    Task { await buildWorker.triggerJob(target: target) }
+                                }
+                                .font(.caption2.weight(.bold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(ZRETheme.accentAmber)
+                                .foregroundColor(.black)
+                                .cornerRadius(7)
+                                .disabled(buildWorker.isBusy)
+                            }
+                        }
+                    }
+
+                    if let job = buildWorker.activeJob, !job.logs.isEmpty {
+                        Text(job.logs.suffix(6).joined(separator: "\n"))
+                            .font(.caption2.monospaced())
+                            .foregroundColor(ZRETheme.textSecondary)
+                            .padding(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(ZRETheme.bgDark)
+                            .cornerRadius(6)
+                    }
+                }
+                .padding(10)
+                .background(ZRETheme.surfaceElevated.opacity(0.65))
+                .cornerRadius(10)
+
                 HStack(spacing: 12) {
-                    targetCard("iPadOS / iOS (.ipa)", status: "macOS + Xcode CI Verified", detail: "Editor & runtime build via .github/workflows/zre-ios-ipa.yml or remote macOS worker.", color: ZRETheme.accentGreen)
-                    targetCard("Android (.apk / .aab)", status: "Requires Android NDK Worker", detail: "RuntimeBundle ready; Vulkan backend + Gradle worker required for binary.", color: ZRETheme.accentAmber)
-                    targetCard("Windows (.exe)", status: "Requires Windows Worker", detail: "C++20 core builds natively on Windows; D3D12/Vulkan game shell pending.", color: ZRETheme.accentAmber)
-                    targetCard("Web (WASM + WebGPU)", status: "Requires Emscripten Worker", detail: "RuntimeBundle ready; WebGPU renderer backend pending.", color: ZRETheme.accentAmber)
+                    targetCard("iPadOS / iOS (.ipa)", status: "macOS + Xcode CI Verified", detail: "v0.3.0 Metal renderer + hardware keyboard/gamepad via .github/workflows/zre-ios-ipa.yml.", color: ZRETheme.accentGreen)
+                    targetCard("Windows (.exe)", status: "zre_player.exe CI Verified", detail: "Standalone C++20 runtime shell via .github/workflows/zre-windows-player.yml.", color: ZRETheme.accentGreen)
+                    targetCard("Web (WebExport)", status: "Playable Export Ready", detail: "Generates index.html + zre_web_player.js (WebGPU probe + Canvas2D runtime) in Builds/WebExport.", color: ZRETheme.accentCyan)
+                    targetCard("Android (.apk / .aab)", status: "Requires Android NDK Worker", detail: "RuntimeBundle ready; Gradle + Vulkan Android shell planned cleanly on worker host.", color: ZRETheme.accentAmber)
                 }
             }
             .padding(12)

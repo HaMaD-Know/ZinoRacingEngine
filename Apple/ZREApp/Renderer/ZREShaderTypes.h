@@ -8,6 +8,8 @@ typedef struct {
     simd_float4x4 invViewProjMatrix;
     simd_float4x4 lightViewProjMatrix;
     simd_float4 cameraPos;      // xyz, w = time
+    simd_float4 cameraRight;    // xyz normalized right vector, w = unused
+    simd_float4 cameraUp;       // xyz normalized up vector, w = unused
     simd_float4 sunDirection;   // xyz normalized dir toward light, w = sun intensity
     simd_float4 sunColor;       // rgb, w = ambient intensity
     simd_float4 skyZenith;      // rgb, w = fogDensity
@@ -16,6 +18,11 @@ typedef struct {
     simd_float4 pointLightPosRange[8];
     simd_float4 pointLightColorIntensity[8];
 } ZREFrameUniforms;
+
+typedef struct {
+    simd_float4 posSize;        // xyz world position, w = billboard size
+    simd_float4 color;          // rgba
+} ZREParticleGPU;
 
 typedef struct {
     simd_float4x4 modelMatrix;

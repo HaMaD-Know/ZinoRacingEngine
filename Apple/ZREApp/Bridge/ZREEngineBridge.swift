@@ -334,11 +334,70 @@ struct ZREBlockTraceResponseModel: Codable {
 struct ZREExportReportModel: Codable {
     var success: Bool
     var outputDir: String
+    var webExportDir: String?
     var manifestChecksum: String
     var fileCount: Int
     var exportedFiles: [String]
     var warnings: [String]
     var error: String
+}
+
+// MARK: - v0.3.0 Models (Validation, Replay, Animation, Particles)
+
+struct ZREValidationReportModel: Codable {
+    var passed: Bool
+    var entityCount: Int
+    var assetCount: Int
+    var brokenParentCount: Int
+    var missingAssetFileCount: Int
+    var errors: [String]
+    var warnings: [String]
+}
+
+struct ZREReplayInfoModel: Codable {
+    var available: Bool
+    var replaying: Bool
+    var frameCount: Int
+    var minTimeSec: Float
+    var maxTimeSec: Float
+    var currentTimeSec: Float
+    var speed: Float
+}
+
+struct ZREAnimationKeyframeModel: Codable, Equatable, Identifiable {
+    var timeSec: Float
+    var position: [Float]
+    var rotationDeg: [Float]
+    var scale: [Float]
+    var easing: String
+    var id: Float { timeSec }
+}
+
+struct ZREAnimationTrackModel: Codable, Equatable, Identifiable {
+    var targetEntityId: UInt64
+    var targetName: String
+    var keyframes: [ZREAnimationKeyframeModel]
+    var id: UInt64 { targetEntityId }
+}
+
+struct ZREAnimationClipModel: Codable, Equatable {
+    var name: String
+    var durationSec: Float
+    var loop: Bool
+    var tracks: [ZREAnimationTrackModel]
+}
+
+struct ZREParticleConfigModel: Codable, Equatable {
+    var preset: String
+    var enabled: Bool
+    var emitRate: Float
+    var lifetimeSec: Float
+    var startSize: Float
+    var endSize: Float
+    var gravity: Float
+    var spread: Float
+    var startColor: [Float]
+    var endColor: [Float]
 }
 
 final class ZREEngineBridge {
@@ -718,5 +777,100 @@ final class ZREEngineBridge {
 
     func clearLogs() {
         zre_log_clear(ctx)
+    }
+
+    // MARK: - v0.3.0 QA Validator & Prefabs
+
+    func validateProject() -> ZREValidationReportModel? {
+        let json = takeString(zre_project_validate_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREValidationReportModel.self, from: data)
+    }
+
+    func repairReferences() -> Int {
+        Int(zre_project_repair_references(ctx))
+    }
+
+    func savePrefab(entityId: UInt64, name: String) -> Bool {
+        zre_prefab_save(ctx, entityId, name)
+    }
+
+    func listPrefabs() -> [String] {
+        let json = takeString(zre_prefab_list_json(ctx))
+        guard let data = json.data(using: .utf8) else { return [] }
+        return (try? decoder.decode([String].self, from: data)) ?? []
+    }
+
+    func instantiatePrefab(name: String) -> UInt64 {
+        zre_prefab_instantiate(ctx, name)
+    }
+
+    // MARK: - v0.3.0 Replay Mode
+
+    func startReplay() -> Bool { zre_replay_start(ctx) }
+    func stopReplay() { zre_replay_stop(ctx) }
+    func setReplaySpeed(_ speed: Float) { zre_replay_set_speed(ctx, speed) }
+    func scrubReplay(timeSec: Float) { zre_replay_scrub(ctx, timeSec) }
+
+    func replayInfo() -> ZREReplayInfoModel? {
+        let json = takeString(zre_replay_get_info_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREReplayInfoModel.self, from: data)
+    }
+
+    // MARK: - v0.3.0 Animation & Particles
+
+    func animationClip() -> ZREAnimationClipModel? {
+        let json = takeString(zre_anim_get_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREAnimationClipModel.self, from: data)
+    }
+
+    func setAnimationClip(_ clip: ZREAnimationClipModel) -> Bool {
+        guard let data = try? encoder.encode(clip),
+              let str = String(data: data, encoding: .utf8) else { return false }
+        return zre_anim_set_json(ctx, str)
+    }
+
+    func scrubAnimation(timeSec: Float) {
+        zre_anim_scrub(ctx, timeSec)
+    }
+
+    func addAnimationKeyframe(entityId: UInt64, timeSec: Float, easing: String) -> Bool {
+        zre_anim_add_keyframe(ctx, entityId, timeSec, easing)
+    }
+
+    func particleConfig() -> ZREParticleConfigModel? {
+        let json = takeString(zre_particles_get_config_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREParticleConfigModel.self, from: data)
+    }
+
+    func setParticleConfig(_ cfg: ZREParticleConfigModel) -> Bool {
+        guard let data = try? encoder.encode(cfg),
+              let str = String(data: data, encoding: .utf8) else { return false }
+        return zre_particles_set_config_json(ctx, str)
+    }
+
+    func loadParticlePreset(_ presetName: String) -> Bool {
+        zre_particles_load_preset(ctx, presetName)
+    }
+
+    func burstParticles(x: Float, y: Float, z: Float, count: Int32 = 24) {
+        zre_particles_burst_preview(ctx, x, y, z, count)
+    }
+
+    func stepParticles(deltaSec: Float) {
+        zre_particles_step(ctx, deltaSec)
+    }
+
+    func particleInstances() -> [ZREParticleInstance] {
+        var ptr: UnsafePointer<ZREParticleInstance>?
+        var count: UInt32 = 0
+        guard zre_particles_get_render_data(ctx, &ptr, &count),
+              let base = ptr, count > 0 else {
+            return []
+        }
+        return Array(UnsafeBufferPointer(start: base, count: Int(count)))
     }
 }

@@ -5,6 +5,7 @@ struct HierarchyPanelView: View {
     @State private var searchText = ""
     @State private var renamingId: UInt64?
     @State private var renameDraft = ""
+    @State private var showPrefabs = true
 
     private var filteredEntities: [ZREEntityModel] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -87,6 +88,60 @@ struct HierarchyPanelView: View {
                 }
                 .padding(6)
             }
+
+            // Prefabs Shelf
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Button {
+                        showPrefabs.toggle()
+                    } label: {
+                        Label("PREFABS (\(store.prefabs.count))", systemImage: showPrefabs ? "chevron.down" : "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundColor(ZRETheme.accentAmber)
+                    }
+                    Spacer()
+                    Button {
+                        if let sel = store.selectedEntity {
+                            store.saveSelectedAsPrefab(name: sel.name)
+                        }
+                    } label: {
+                        Image(systemName: "square.stack.3d.up.fill")
+                            .font(.caption)
+                            .foregroundColor(store.selectedEntityId != nil ? ZRETheme.accentCyan : ZRETheme.textSecondary.opacity(0.4))
+                    }
+                    .disabled(store.selectedEntityId == nil || store.isPlaying)
+                }
+
+                if showPrefabs {
+                    if store.prefabs.isEmpty {
+                        Text("Select an entity and tap Stack to save a prefab.")
+                            .font(.caption2)
+                            .foregroundColor(ZRETheme.textSecondary)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(store.prefabs, id: \.self) { name in
+                                    Button {
+                                        store.instantiatePrefab(name: name)
+                                    } label: {
+                                        Label(name, systemImage: "cube.box.fill")
+                                            .font(.caption2.weight(.medium))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(ZRETheme.surfaceElevated)
+                                            .foregroundColor(ZRETheme.textPrimary)
+                                            .cornerRadius(6)
+                                    }
+                                    .disabled(store.isPlaying)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .background(ZRETheme.panelHeader.opacity(0.85))
+            .overlay(Rectangle().fill(ZRETheme.border).frame(height: 1), alignment: .top)
         }
         .background(ZRETheme.panelBg)
         .overlay(Rectangle().fill(ZRETheme.border).frame(width: 1), alignment: .trailing)
@@ -188,6 +243,10 @@ struct HierarchyPanelView: View {
                 let dupId = store.bridge.duplicateEntity(ent.id)
                 if dupId != 0 { store.selectEntity(dupId) }
                 store.refreshAll()
+            }
+            Button("Save as Prefab") {
+                store.selectEntity(ent.id)
+                store.saveSelectedAsPrefab(name: ent.name)
             }
             if ent.parentId != 0 {
                 Button("Unparent to Root") {

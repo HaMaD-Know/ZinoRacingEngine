@@ -1,8 +1,10 @@
 #pragma once
 
+#include "Core/Animation.hpp"
 #include "Core/BlockVM.hpp"
 #include "Core/Logger.hpp"
 #include "Core/Mesh.hpp"
+#include "Core/Particles.hpp"
 #include "Core/RaceManager.hpp"
 #include "Core/Scene.hpp"
 #include "Core/Track.hpp"
@@ -34,7 +36,7 @@ struct AssetRecord {
 
 struct ProjectInfo {
     int schemaVersion = 1;
-    std::string engineVersion = "0.2.0";
+    std::string engineVersion = "0.3.0";
     std::string projectGuid;
     std::string name = "UntitledRacingGame";
     std::string templateName = "Test Track";
@@ -50,6 +52,8 @@ struct ProjectStudios {
     RaceConfig raceConfig;
     UIScreen uiScreen;
     BlockGraph blockGraph;
+    AnimationClip animationClip;
+    ParticleEmitterConfig particleConfig;
 };
 
 class ProjectManager {
@@ -70,7 +74,10 @@ public:
 
     bool SaveProject(const Scene& scene, Logger& logger, std::string& outErr);
     bool SaveStudios(const ProjectStudios& studios, Logger& logger, std::string& outErr);
-    void LoadOrInitStudios(const std::string& templateName, ProjectStudios& studios, MeshLibrary& meshes, Logger& logger);
+    void LoadOrInitStudios(const std::string& templateName, const Scene& scene, ProjectStudios& studios, MeshLibrary& meshes, Logger& logger);
+    bool SavePrefab(uint64_t entityId, const std::string& prefabName, const Scene& scene, Logger& logger, std::string& outErr);
+    std::vector<std::string> ListPrefabs() const;
+    uint64_t InstantiatePrefab(const std::string& prefabName, Scene& scene, Logger& logger);
     bool WriteAutosaveRecovery(const Scene& scene, Logger& logger);
     bool HasRecovery(const std::string& projectDir) const;
     bool RecoverProject(Scene& scene, Logger& logger, std::string& outErr);

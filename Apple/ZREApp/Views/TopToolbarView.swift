@@ -191,6 +191,9 @@ struct TopToolbarView: View {
                                           active: store.fullScreenViewport) {
                             store.fullScreenViewport.toggle()
                         }
+                        panelToggleButton(icon: "questionmark.circle", active: store.showHelpGuide) {
+                            store.showHelpGuide = true
+                        }
                     }
                 }
                 .padding(.horizontal, 12)

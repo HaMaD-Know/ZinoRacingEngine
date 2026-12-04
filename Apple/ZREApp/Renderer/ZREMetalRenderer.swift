@@ -1,6 +1,7 @@
 import Foundation
 import Metal
 import MetalKit
+import UIKit
 import simd
 
 enum ZREGizmoMode: String, CaseIterable, Identifiable {
@@ -63,7 +64,9 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
     private var skyPipeline: MTLRenderPipelineState!
     private var pbrPipeline: MTLRenderPipelineState!
     private var gridPipeline: MTLRenderPipelineState!
+    private var particlePipeline: MTLRenderPipelineState!
     private var gizmoPipeline: MTLRenderPipelineState!
+    private weak var boundMTKView: MTKView?
     private var depthWriteLessEqual: MTLDepthStencilState!
     private var depthNoWrite: MTLDepthStencilState!
     private var depthAlwaysNoWrite: MTLDepthStencilState!
@@ -111,6 +114,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         self.device = dev
         self.commandQueue = queue
         self.store = store
+        self.boundMTKView = mtkView
         self.effectiveSampleCount = dev.supportsTextureSampleCount(4) ? 4 : 1
         self.textureLoader = MTKTextureLoader(device: dev)
 
@@ -257,6 +261,31 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         gizmoDesc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         gizmoDesc.rasterSampleCount = effectiveSampleCount
         gizmoPipeline = try! device.makeRenderPipelineState(descriptor: gizmoDesc)
+
+        // Instanced Particle Billboards
+        let partDesc = MTLRenderPipelineDescriptor()
+        partDesc.vertexFunction = library.makeFunction(name: "particleVertex")
+        partDesc.fragmentFunction = library.makeFunction(name: "particleFragment")
+        partDesc.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        partDesc.colorAttachments[0].isBlendingEnabled = true
+        partDesc.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
+        partDesc.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
+        partDesc.colorAttachments[0].sourceAlphaBlendFactor = .sourceAlpha
+        partDesc.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        partDesc.depthAttachmentPixelFormat = view.depthStencilPixelFormat
+        partDesc.rasterSampleCount = effectiveSampleCount
+        particlePipeline = try! device.makeRenderPipelineState(descriptor: partDesc)
+    }
+
+    func captureScreenshotPNG() -> Data? {
+        guard let view = boundMTKView, view.bounds.width > 1, view.bounds.height > 1 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = view.contentScaleFactor
+        let renderer = UIGraphicsImageRenderer(bounds: view.bounds, format: format)
+        let image = renderer.image { _ in
+            view.drawHierarchy(in: view.bounds, afterScreenUpdates: false)
+        }
+        return image.pngData()
     }
 
     func invalidateMeshCache() {
@@ -319,11 +348,15 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     private func currentCameraEyeAndTarget(store: EditorStore) -> (eye: SIMD3<Float>, target: SIMD3<Float>) {
-        if store.isPlaying, let tel = store.telemetry, tel.active,
+        if store.isPlaying, !store.isPhotoMode, !store.isReplaying,
+           let tel = store.telemetry, tel.active,
            let playerEnt = store.entities.first(where: { $0.id == tel.vehicleEntityId }) {
             let p = SIMD3<Float>(playerEnt.transform.position[0], playerEnt.transform.position[1], playerEnt.transform.position[2])
             let yaw = playerEnt.transform.rotationDeg[1] * .pi / 180.0
             let fwd = SIMD3<Float>(sin(yaw), 0, cos(yaw))
+            if store.reduceMotion {
+                return (p - fwd * 8.2 + SIMD3<Float>(0, 3.4, 0), p + fwd * 3.0 + SIMD3<Float>(0, 0.9, 0))
+            }
             switch store.playCameraMode {
             case .chase:
                 if tel.chaseCamPos.count == 3, tel.chaseCamTarget.count == 3 {
@@ -382,6 +415,8 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
 
         if store.isPlaying {
             store.stepPlaySimulation(deltaSec: dt)
+        } else {
+            store.bridge.stepParticles(deltaSec: dt)
         }
 
         guard let rpd = view.currentRenderPassDescriptor,
@@ -393,6 +428,10 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         let aspect = Float(view.drawableSize.width / max(view.drawableSize.height, 1.0))
         let (eye, target) = currentCameraEyeAndTarget(store: store)
         let (_, _, vp) = computeViewProj(eye: eye, target: target, aspect: aspect)
+        let camFwd = simd_normalize(target - eye)
+        let worldUp = abs(camFwd.y) > 0.98 ? SIMD3<Float>(0, 0, -1) : SIMD3<Float>(0, 1, 0)
+        let camRight = simd_normalize(simd_cross(camFwd, worldUp))
+        let camUp = simd_normalize(simd_cross(camRight, camFwd))
 
         let renderList = store.bridge.renderList()
         let env = store.worldSettings?.environment
@@ -448,6 +487,8 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             invViewProjMatrix: vp.inverse,
             lightViewProjMatrix: lightVP,
             cameraPos: SIMD4<Float>(eye.x, eye.y, eye.z, Float(frameStart)),
+            cameraRight: SIMD4<Float>(camRight.x, camRight.y, camRight.z, 0),
+            cameraUp: SIMD4<Float>(camUp.x, camUp.y, camUp.z, 0),
             sunDirection: SIMD4<Float>(sunDir.x, sunDir.y, sunDir.z, sunIntensity),
             sunColor: SIMD4<Float>(sunColor.x, sunColor.y, sunColor.z, 0.95),
             skyZenith: SIMD4<Float>(skyZenith.x, skyZenith.y, skyZenith.z, fogDensity),
@@ -568,7 +609,26 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
         }
 
-        // 2d. Racing Line & Checkpoints Debug Overlay + 3D Gizmo
+        // 2d-particles. Instanced Particle Billboards
+        let rawParticles = store.bridge.particleInstances()
+        if !rawParticles.isEmpty {
+            var gpuParticles = rawParticles.map { p in
+                ZREParticleGPU(
+                    posSize: SIMD4<Float>(p.pos.0, p.pos.1, p.pos.2, p.size),
+                    color: SIMD4<Float>(p.color.0, p.color.1, p.color.2, p.color.3)
+                )
+            }
+            enc.setRenderPipelineState(particlePipeline)
+            enc.setDepthStencilState(depthNoWrite)
+            enc.setCullMode(.none)
+            enc.setVertexBytes(&gpuParticles, length: gpuParticles.count * MemoryLayout<ZREParticleGPU>.stride, index: 0)
+            enc.setVertexBytes(&frameUniforms, length: MemoryLayout<ZREFrameUniforms>.stride, index: 1)
+            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: gpuParticles.count)
+            drawCalls += 1
+            totalTris += gpuParticles.count * 2
+        }
+
+        // 2e. Racing Line & Checkpoints Debug Overlay + 3D Gizmo
         var overlayVerts: [GizmoVertex] = []
         if !store.isPlaying && showTrackDebug, let dbg = store.trackDebug {
             let lineColor = SIMD4<Float>(0.20, 0.85, 0.98, 0.78)
@@ -720,14 +780,18 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     func beginDrag(at point: CGPoint) -> Bool {
-        guard let store, !store.isPlaying else { return false }
-        let ax = hitTestGizmo(at: point)
-        if ax != .none, let sel = store.selectedEntity {
-            activeAxis = ax
-            dragStartEntityId = sel.id
-            dragStartTransform = sel.transform
-            dragLastPoint = point
-            return true
+        guard let store else { return false }
+        let canOrbit = !store.isPlaying || store.isPhotoMode || store.isReplaying
+        guard canOrbit else { return false }
+        if !store.isPlaying {
+            let ax = hitTestGizmo(at: point)
+            if ax != .none, let sel = store.selectedEntity {
+                activeAxis = ax
+                dragStartEntityId = sel.id
+                dragStartTransform = sel.transform
+                dragLastPoint = point
+                return true
+            }
         }
         activeAxis = .none
         dragLastPoint = point

@@ -124,18 +124,21 @@ struct RaceStudioView: View {
 
                     // Input Status
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("INPUT DEVICES")
+                        Text("INPUT DEVICES & ACCESSIBILITY")
                             .font(.caption2.weight(.bold))
                             .foregroundColor(ZRETheme.accentCyan)
-                        Text("Touch HUD: Enabled")
-                            .font(.caption2)
-                            .foregroundColor(ZRETheme.textPrimary)
-                        Text("Hardware Keyboard: WASD / Arrow Keys / Space (E-Brake) / R (Reset) / C (Camera)")
+                        Text("On-Screen Touch Driving Controls: Disabled in Play Test")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(ZRETheme.accentAmber)
+                        Text("Hardware Keyboard: \(store.inputManager.hardwareKeyboardConnected ? "Detected" : "Ready (USB / Bluetooth)") — WASD / Arrows / Space (E-Brake) / R / C / P / Esc")
                             .font(.caption2)
                             .foregroundColor(ZRETheme.textSecondary)
                         Text("Gamepad: \(store.inputManager.connectedControllerName ?? "None connected (Bluetooth/MFi ready)")")
                             .font(.caption2)
                             .foregroundColor(store.inputManager.connectedControllerName != nil ? ZRETheme.accentGreen : ZRETheme.textSecondary)
+                        Toggle("Reduce Motion (Calm Chase Camera)", isOn: $store.reduceMotion)
+                            .font(.caption)
+                            .padding(.top, 4)
                     }
                     .padding(10)
                     .background(ZRETheme.surfaceElevated.opacity(0.6))
