@@ -1,0 +1,723 @@
+#include "CAPI/zre_c_api.h"
+
+#include "Core/CommandStack.hpp"
+#include "Core/Json.hpp"
+#include "Core/Logger.hpp"
+#include "Core/Mesh.hpp"
+#include "Core/Project.hpp"
+#include "Core/Scene.hpp"
+#include "Core/VehicleRuntime.hpp"
+
+#include <cstdlib>
+#include <cstring>
+#include <string>
+
+struct ZREContext {
+    zre::Logger logger;
+    zre::MeshLibrary meshes;
+    zre::Scene scene;
+    zre::CommandStack commands;
+    zre::ProjectManager project;
+    zre::VehicleRuntime playRuntime;
+    std::string lastError;
+};
+
+static const char* AllocCString(const std::string& s) {
+    char* ptr = static_cast<char*>(std::malloc(s.size() + 1));
+    if (!ptr) return nullptr;
+    std::memcpy(ptr, s.data(), s.size());
+    ptr[s.size()] = '\0';
+    return ptr;
+}
+
+static bool TransformEquals(const zre::TransformComponent& a, const zre::TransformComponent& b) {
+    auto eq = [](float x, float y) { return std::abs(x - y) < 1e-5f; };
+    return eq(a.position.x, b.position.x) && eq(a.position.y, b.position.y) && eq(a.position.z, b.position.z) &&
+           eq(a.rotationDeg.x, b.rotationDeg.x) && eq(a.rotationDeg.y, b.rotationDeg.y) && eq(a.rotationDeg.z, b.rotationDeg.z) &&
+           eq(a.scale.x, b.scale.x) && eq(a.scale.y, b.scale.y) && eq(a.scale.z, b.scale.z);
+}
+
+extern "C" {
+
+ZREContext* zre_create(void) {
+    auto* ctx = new ZREContext();
+    ctx->logger.Info("Core", "ZRE C++20 Engine Core initialized (v0.1.0)");
+    ctx->scene.LoadTemplate("Test Track");
+    return ctx;
+}
+
+void zre_destroy(ZREContext* ctx) {
+    delete ctx;
+}
+
+void zre_free_string(const char* str) {
+    std::free(const_cast<char*>(str));
+}
+
+const char* zre_last_error(ZREContext* ctx) {
+    if (!ctx) return AllocCString("Null context");
+    return AllocCString(ctx->lastError);
+}
+
+bool zre_project_create(ZREContext* ctx, const char* projectDir, const char* projectName, const char* templateName) {
+    if (!ctx || !projectDir) return false;
+    ctx->commands.Clear();
+    std::string err;
+    bool ok = ctx->project.CreateProject(
+        projectDir,
+        projectName ? projectName : "UntitledRacingGame",
+        templateName ? templateName : "Test Track",
+        ctx->scene, ctx->meshes, ctx->logger, err);
+    if (!ok) ctx->lastError = err;
+    return ok;
+}
+
+bool zre_project_open(ZREContext* ctx, const char* projectDir) {
+    if (!ctx || !projectDir) return false;
+    ctx->commands.Clear();
+    std::string err;
+    bool ok = ctx->project.OpenProject(projectDir, ctx->scene, ctx->meshes, ctx->logger, err);
+    if (!ok) ctx->lastError = err;
+    return ok;
+}
+
+bool zre_project_save(ZREContext* ctx) {
+    if (!ctx) return false;
+    std::string err;
+    bool ok = ctx->project.SaveProject(ctx->scene, ctx->logger, err);
+    if (ok) ctx->commands.MarkClean();
+    else ctx->lastError = err;
+    return ok;
+}
+
+bool zre_project_autosave(ZREContext* ctx) {
+    if (!ctx) return false;
+    return ctx->project.WriteAutosaveRecovery(ctx->scene, ctx->logger);
+}
+
+bool zre_project_has_recovery(ZREContext* ctx, const char* projectDir) {
+    if (!ctx || !projectDir) return false;
+    return ctx->project.HasRecovery(projectDir);
+}
+
+bool zre_project_recover(ZREContext* ctx) {
+    if (!ctx) return false;
+    std::string err;
+    bool ok = ctx->project.RecoverProject(ctx->scene, ctx->logger, err);
+    if (ok) ctx->commands.MarkDirty();
+    else ctx->lastError = err;
+    return ok;
+}
+
+void zre_project_discard_recovery(ZREContext* ctx) {
+    if (!ctx) return;
+    ctx->project.DiscardRecovery();
+}
+
+bool zre_project_is_dirty(ZREContext* ctx) {
+    if (!ctx) return false;
+    return ctx->commands.IsDirty();
+}
+
+bool zre_project_set_graphics_preset(ZREContext* ctx, const char* presetName) {
+    if (!ctx || !presetName) return false;
+    ctx->project.SetGraphicsPreset(presetName);
+    ctx->commands.MarkDirty();
+    ctx->logger.Info("Renderer", std::string("Graphics preset switched to ") + presetName);
+    return true;
+}
+
+const char* zre_project_get_info_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->project.GetInfoJson());
+}
+
+const char* zre_scene_get_tree_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("[]");
+    return AllocCString(ctx->scene.GetTreeJson());
+}
+
+const char* zre_entity_get_json(ZREContext* ctx, uint64_t entityId) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->scene.GetEntityJson(entityId));
+}
+
+uint64_t zre_entity_create_primitive(ZREContext* ctx, const char* kind, const char* name, uint64_t parentId) {
+    if (!ctx || !kind) return 0;
+    std::string k = kind;
+    zre::Entity e;
+    e.id = ctx->scene.AllocateEntityId();
+    e.parentId = parentId;
+
+    if (k == "cube") {
+        e.name = name && *name ? name : "Cube";
+        e.meshRenderer = zre::MeshRendererComponent{"builtin:cube", ""};
+        e.material = zre::MaterialComponent{};
+        e.collider = zre::ColliderComponent{zre::ColliderShape::Box, {0.5f, 0.5f, 0.5f}, false};
+        e.transform.position = {0.0f, 0.5f, 0.0f};
+    } else if (k == "sphere") {
+        e.name = name && *name ? name : "Sphere";
+        e.meshRenderer = zre::MeshRendererComponent{"builtin:sphere", ""};
+        e.material = zre::MaterialComponent{};
+        e.collider = zre::ColliderComponent{zre::ColliderShape::Sphere, {0.5f, 0.5f, 0.5f}, false};
+        e.transform.position = {0.0f, 0.5f, 0.0f};
+    } else if (k == "plane") {
+        e.name = name && *name ? name : "Plane";
+        e.meshRenderer = zre::MeshRendererComponent{"builtin:plane", ""};
+        e.material = zre::MaterialComponent{};
+    } else if (k == "cylinder") {
+        e.name = name && *name ? name : "Cylinder";
+        e.meshRenderer = zre::MeshRendererComponent{"builtin:cylinder", ""};
+        e.material = zre::MaterialComponent{};
+        e.transform.position = {0.0f, 0.5f, 0.0f};
+    } else if (k == "cone") {
+        e.name = name && *name ? name : "Cone";
+        e.meshRenderer = zre::MeshRendererComponent{"builtin:cone", ""};
+        e.material = zre::MaterialComponent{{0.96f, 0.44f, 0.08f, 1.0f}, 0.05f, 0.4f, 0.0f, {0,0,0}, false};
+        e.transform.position = {0.0f, 0.5f, 0.0f};
+    } else if (k == "car") {
+        e.name = name && *name ? name : "Race Car";
+        e.meshRenderer = zre::MeshRendererComponent{"builtin:sample_car", ""};
+        e.material = zre::MaterialComponent{{0.88f, 0.14f, 0.18f, 1.0f}, 0.42f, 0.22f, 0.85f, {0,0,0}, false};
+        e.vehicle = zre::VehicleComponent{};
+        e.collider = zre::ColliderComponent{zre::ColliderShape::Box, {0.98f, 0.65f, 2.2f}, false};
+    } else if (k == "track_pad") {
+        e.name = name && *name ? name : "Track Pad";
+        e.meshRenderer = zre::MeshRendererComponent{"builtin:track_pad", ""};
+        e.material = zre::MaterialComponent{{1, 1, 1, 1}, 0.05f, 0.78f, 0.0f, {0,0,0}, false};
+    } else if (k == "dir_light") {
+        e.name = name && *name ? name : "Directional Light";
+        e.light = zre::LightComponent{zre::LightType::Directional, {1.0f, 0.96f, 0.90f}, 2.4f, 100.0f, true};
+        e.transform.position = {0.0f, 10.0f, 0.0f};
+        e.transform.rotationDeg = {-50.0f, 30.0f, 0.0f};
+    } else if (k == "point_light") {
+        e.name = name && *name ? name : "Point Light";
+        e.light = zre::LightComponent{zre::LightType::Point, {1.0f, 0.88f, 0.72f}, 4.0f, 25.0f, false};
+        e.transform.position = {0.0f, 4.0f, 0.0f};
+    } else if (k == "camera") {
+        e.name = name && *name ? name : "Camera";
+        e.camera = zre::CameraComponent{};
+        e.transform.position = {0.0f, 3.0f, -6.0f};
+    } else {
+        e.name = name && *name ? name : "Empty Group";
+    }
+
+    uint64_t newId = e.id;
+    zre::EditorCommand cmd;
+    cmd.label = "Create " + e.name;
+    cmd.redoFn = [e](zre::Scene& s) { s.InsertEntityExact(e); };
+    cmd.undoFn = [newId](zre::Scene& s) { s.RemoveEntityRecursive(newId); };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    ctx->logger.Info("Scene", "Created entity '" + e.name + "' (id=" + std::to_string(newId) + ")");
+    return newId;
+}
+
+uint64_t zre_entity_create_from_asset(ZREContext* ctx, const char* assetGuid, const char* name, uint64_t parentId) {
+    if (!ctx || !assetGuid) return 0;
+    std::string guid = assetGuid;
+    std::string meshKey = "asset:" + guid;
+    if (!ctx->meshes.HasMesh(meshKey)) {
+        ctx->lastError = "Mesh not loaded for asset GUID: " + guid;
+        return 0;
+    }
+
+    zre::Entity e;
+    e.id = ctx->scene.AllocateEntityId();
+    e.parentId = parentId;
+    e.name = (name && *name) ? name : "Imported Mesh";
+    e.meshRenderer = zre::MeshRendererComponent{meshKey, guid};
+    e.material = zre::MaterialComponent{{1.0f, 1.0f, 1.0f, 1.0f}, 0.15f, 0.45f, 0.0f, {0,0,0}, false};
+
+    uint64_t newId = e.id;
+    zre::EditorCommand cmd;
+    cmd.label = "Place " + e.name;
+    cmd.redoFn = [e](zre::Scene& s) { s.InsertEntityExact(e); };
+    cmd.undoFn = [newId](zre::Scene& s) { s.RemoveEntityRecursive(newId); };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    ctx->logger.Info("Scene", "Placed asset '" + e.name + "' into scene");
+    return newId;
+}
+
+bool zre_entity_delete(ZREContext* ctx, uint64_t entityId) {
+    if (!ctx || !ctx->scene.FindEntity(entityId)) return false;
+    zre::JsonValue snapshot = ctx->scene.ToJson();
+    std::string entName = ctx->scene.FindEntity(entityId)->name;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Delete " + entName;
+    cmd.redoFn = [entityId](zre::Scene& s) { s.RemoveEntityRecursive(entityId); };
+    cmd.undoFn = [snapshot](zre::Scene& s) { s.FromJson(snapshot); };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    ctx->logger.Info("Scene", "Deleted entity '" + entName + "'");
+    return true;
+}
+
+uint64_t zre_entity_duplicate(ZREContext* ctx, uint64_t entityId) {
+    if (!ctx) return 0;
+    const zre::Entity* src = ctx->scene.FindEntity(entityId);
+    if (!src) return 0;
+
+    zre::Entity copy = *src;
+    copy.id = ctx->scene.AllocateEntityId();
+    copy.name = src->name + " Copy";
+    copy.transform.position.x += 1.5f;
+    uint64_t newId = copy.id;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Duplicate " + src->name;
+    cmd.redoFn = [copy](zre::Scene& s) { s.InsertEntityExact(copy); };
+    cmd.undoFn = [newId](zre::Scene& s) { s.RemoveEntityRecursive(newId); };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return newId;
+}
+
+bool zre_entity_rename(ZREContext* ctx, uint64_t entityId, const char* newName) {
+    if (!ctx || !newName) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e) return false;
+    std::string oldName = e->name;
+    std::string targetName = newName;
+    if (oldName == targetName) return true;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Rename " + oldName;
+    cmd.redoFn = [entityId, targetName](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->name = targetName;
+    };
+    cmd.undoFn = [entityId, oldName](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->name = oldName;
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+bool zre_entity_set_flags(ZREContext* ctx, uint64_t entityId, bool visible, bool locked) {
+    if (!ctx) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e) return false;
+    bool oldVis = e->visible;
+    bool oldLock = e->locked;
+    if (oldVis == visible && oldLock == locked) return true;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Set Flags";
+    cmd.redoFn = [entityId, visible, locked](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) {
+            ent->visible = visible;
+            ent->locked = locked;
+        }
+    };
+    cmd.undoFn = [entityId, oldVis, oldLock](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) {
+            ent->visible = oldVis;
+            ent->locked = oldLock;
+        }
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+bool zre_entity_reparent(ZREContext* ctx, uint64_t entityId, uint64_t newParentId) {
+    if (!ctx) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e) return false;
+    uint64_t oldParent = e->parentId;
+    if (oldParent == newParentId) return true;
+    if (!ctx->scene.ReparentEntity(entityId, newParentId)) return false;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Reparent " + e->name;
+    cmd.redoFn = [entityId, newParentId](zre::Scene& s) { s.ReparentEntity(entityId, newParentId); };
+    cmd.undoFn = [entityId, oldParent](zre::Scene& s) { s.ReparentEntity(entityId, oldParent); };
+    ctx->commands.RecordExecuted(std::move(cmd));
+    return true;
+}
+
+bool zre_entity_set_transform(ZREContext* ctx, uint64_t entityId,
+                              float px, float py, float pz,
+                              float rx, float ry, float rz,
+                              float sx, float sy, float sz,
+                              bool recordUndo) {
+    if (!ctx) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e) return false;
+
+    zre::TransformComponent oldTr = e->transform;
+    zre::TransformComponent newTr;
+    newTr.position = {px, py, pz};
+    newTr.rotationDeg = {rx, ry, rz};
+    newTr.scale = {sx, sy, sz};
+
+    if (!recordUndo) {
+        e->transform = newTr;
+        ctx->commands.MarkDirty();
+        return true;
+    }
+
+    if (TransformEquals(oldTr, newTr)) return true;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Transform " + e->name;
+    cmd.redoFn = [entityId, newTr](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->transform = newTr;
+    };
+    cmd.undoFn = [entityId, oldTr](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->transform = oldTr;
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+bool zre_entity_set_material(ZREContext* ctx, uint64_t entityId,
+                             float r, float g, float b, float a,
+                             float metallic, float roughness, float clearcoat) {
+    if (!ctx) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e || !e->material.has_value()) return false;
+
+    zre::MaterialComponent oldMat = *e->material;
+    zre::MaterialComponent newMat = oldMat;
+    newMat.baseColor[0] = r; newMat.baseColor[1] = g; newMat.baseColor[2] = b; newMat.baseColor[3] = a;
+    newMat.metallic = metallic;
+    newMat.roughness = roughness;
+    newMat.clearcoat = clearcoat;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Edit Material";
+    cmd.redoFn = [entityId, newMat](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->material = newMat;
+    };
+    cmd.undoFn = [entityId, oldMat](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->material = oldMat;
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+bool zre_entity_add_component(ZREContext* ctx, uint64_t entityId, const char* componentType) {
+    if (!ctx || !componentType) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e) return false;
+    std::string ct = componentType;
+    zre::Entity prev = *e;
+    zre::Entity next = *e;
+
+    if (ct == "material") {
+        if (next.material) return true;
+        next.material = zre::MaterialComponent{};
+    } else if (ct == "light") {
+        if (next.light) return true;
+        next.light = zre::LightComponent{};
+    } else if (ct == "camera") {
+        if (next.camera) return true;
+        next.camera = zre::CameraComponent{};
+    } else if (ct == "collider") {
+        if (next.collider) return true;
+        next.collider = zre::ColliderComponent{};
+    } else if (ct == "vehicle") {
+        if (next.vehicle) return true;
+        next.vehicle = zre::VehicleComponent{};
+    } else if (ct == "meshRenderer") {
+        if (next.meshRenderer) return true;
+        next.meshRenderer = zre::MeshRendererComponent{"builtin:cube", ""};
+    } else {
+        return false;
+    }
+
+    zre::EditorCommand cmd;
+    cmd.label = "Add " + ct;
+    cmd.redoFn = [entityId, next](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) *ent = next;
+    };
+    cmd.undoFn = [entityId, prev](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) *ent = prev;
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+bool zre_entity_remove_component(ZREContext* ctx, uint64_t entityId, const char* componentType) {
+    if (!ctx || !componentType) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e) return false;
+    std::string ct = componentType;
+    zre::Entity prev = *e;
+    zre::Entity next = *e;
+
+    if (ct == "material") next.material.reset();
+    else if (ct == "light") next.light.reset();
+    else if (ct == "camera") next.camera.reset();
+    else if (ct == "collider") next.collider.reset();
+    else if (ct == "vehicle") next.vehicle.reset();
+    else if (ct == "meshRenderer") next.meshRenderer.reset();
+    else return false;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Remove " + ct;
+    cmd.redoFn = [entityId, next](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) *ent = next;
+    };
+    cmd.undoFn = [entityId, prev](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) *ent = prev;
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+bool zre_entity_set_vehicle(ZREContext* ctx, uint64_t entityId,
+                            const char* preset, float massKg,
+                            float maxEngineForce, float maxBrakeForce,
+                            float maxSteerDeg, float tireGrip,
+                            float dragCoeff, float wheelbase) {
+    if (!ctx) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e || !e->vehicle.has_value()) return false;
+
+    zre::VehicleComponent oldV = *e->vehicle;
+    zre::VehicleComponent newV;
+    newV.preset = preset ? preset : "Balanced";
+    newV.massKg = massKg;
+    newV.maxEngineForce = maxEngineForce;
+    newV.maxBrakeForce = maxBrakeForce;
+    newV.maxSteerDeg = maxSteerDeg;
+    newV.tireGrip = tireGrip;
+    newV.dragCoeff = dragCoeff;
+    newV.wheelbase = wheelbase;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Tune Vehicle";
+    cmd.redoFn = [entityId, newV](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->vehicle = newV;
+    };
+    cmd.undoFn = [entityId, oldV](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->vehicle = oldV;
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+bool zre_entity_set_light(ZREContext* ctx, uint64_t entityId,
+                          const char* lightType,
+                          float r, float g, float b,
+                          float intensity, float range, bool castShadows) {
+    if (!ctx) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e || !e->light.has_value()) return false;
+
+    zre::LightComponent oldL = *e->light;
+    zre::LightComponent newL;
+    std::string lt = lightType ? lightType : "directional";
+    if (lt == "point") newL.type = zre::LightType::Point;
+    else if (lt == "spot") newL.type = zre::LightType::Spot;
+    else newL.type = zre::LightType::Directional;
+    newL.color[0] = r; newL.color[1] = g; newL.color[2] = b;
+    newL.intensity = intensity;
+    newL.range = range;
+    newL.castShadows = castShadows;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Edit Light";
+    cmd.redoFn = [entityId, newL](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->light = newL;
+    };
+    cmd.undoFn = [entityId, oldL](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->light = oldL;
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+bool zre_entity_set_camera(ZREContext* ctx, uint64_t entityId,
+                           float fovDeg, float nearClip, float farClip, bool isPlayCamera) {
+    if (!ctx) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e || !e->camera.has_value()) return false;
+
+    zre::CameraComponent oldC = *e->camera;
+    zre::CameraComponent newC{fovDeg, nearClip, farClip, isPlayCamera};
+
+    zre::EditorCommand cmd;
+    cmd.label = "Edit Camera";
+    cmd.redoFn = [entityId, newC](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->camera = newC;
+    };
+    cmd.undoFn = [entityId, oldC](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->camera = oldC;
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+bool zre_entity_set_collider(ZREContext* ctx, uint64_t entityId,
+                             const char* shape, float hx, float hy, float hz, bool isTrigger) {
+    if (!ctx) return false;
+    zre::Entity* e = ctx->scene.FindEntity(entityId);
+    if (!e || !e->collider.has_value()) return false;
+
+    zre::ColliderComponent oldC = *e->collider;
+    zre::ColliderComponent newC;
+    std::string sh = shape ? shape : "box";
+    if (sh == "sphere") newC.shape = zre::ColliderShape::Sphere;
+    else if (sh == "mesh") newC.shape = zre::ColliderShape::Mesh;
+    else newC.shape = zre::ColliderShape::Box;
+    newC.halfExtents = {hx, hy, hz};
+    newC.isTrigger = isTrigger;
+
+    zre::EditorCommand cmd;
+    cmd.label = "Edit Collider";
+    cmd.redoFn = [entityId, newC](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->collider = newC;
+    };
+    cmd.undoFn = [entityId, oldC](zre::Scene& s) {
+        if (auto* ent = s.FindEntity(entityId)) ent->collider = oldC;
+    };
+    ctx->commands.Execute(ctx->scene, std::move(cmd));
+    return true;
+}
+
+uint64_t zre_scene_pick_ray(ZREContext* ctx,
+                            float ox, float oy, float oz,
+                            float dx, float dy, float dz) {
+    if (!ctx) return 0;
+    zre::Ray r{{ox, oy, oz}, zre::Normalize({dx, dy, dz})};
+    return ctx->scene.PickEntity(r, ctx->meshes);
+}
+
+bool zre_entity_get_world_matrix(ZREContext* ctx, uint64_t entityId, float outMat16[16]) {
+    if (!ctx || !outMat16 || !ctx->scene.FindEntity(entityId)) return false;
+    zre::Mat4 m = ctx->scene.GetWorldMatrix(entityId);
+    std::memcpy(outMat16, m.m, sizeof(float) * 16);
+    return true;
+}
+
+bool zre_can_undo(ZREContext* ctx) { return ctx ? ctx->commands.CanUndo() : false; }
+bool zre_can_redo(ZREContext* ctx) { return ctx ? ctx->commands.CanRedo() : false; }
+bool zre_undo(ZREContext* ctx) { return ctx ? ctx->commands.Undo(ctx->scene) : false; }
+bool zre_redo(ZREContext* ctx) { return ctx ? ctx->commands.Redo(ctx->scene) : false; }
+const char* zre_undo_label(ZREContext* ctx) { return AllocCString(ctx ? ctx->commands.GetUndoLabel() : ""); }
+const char* zre_redo_label(ZREContext* ctx) { return AllocCString(ctx ? ctx->commands.GetRedoLabel() : ""); }
+
+bool zre_mesh_get_render_data(ZREContext* ctx, const char* meshKey, ZREMeshView* outView) {
+    if (!ctx || !meshKey || !outView) return false;
+    const zre::MeshData* m = ctx->meshes.FindMesh(meshKey);
+    if (!m) return false;
+    static_assert(sizeof(ZREVertex) == sizeof(zre::Vertex), "Vertex ABI size mismatch");
+    outView->vertices = reinterpret_cast<const ZREVertex*>(m->vertices.data());
+    outView->vertexCount = static_cast<uint32_t>(m->vertices.size());
+    outView->indices = m->indices.data();
+    outView->indexCount = static_cast<uint32_t>(m->indices.size());
+    outView->boundsMin[0] = m->bounds.min.x;
+    outView->boundsMin[1] = m->bounds.min.y;
+    outView->boundsMin[2] = m->bounds.min.z;
+    outView->boundsMax[0] = m->bounds.max.x;
+    outView->boundsMax[1] = m->bounds.max.y;
+    outView->boundsMax[2] = m->bounds.max.z;
+    return true;
+}
+
+const char* zre_render_list_get_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{\"items\":[],\"lights\":[]}");
+    return AllocCString(ctx->scene.GetRenderListJson(ctx->meshes));
+}
+
+const char* zre_asset_import_file(ZREContext* ctx,
+                                  const char* sourceFilePath,
+                                  const char* provider,
+                                  const char* sourceUrl,
+                                  const char* license,
+                                  const char* attribution) {
+    zre::JsonValue res = zre::JsonValue::MakeObject();
+    if (!ctx || !sourceFilePath) {
+        res["success"] = false;
+        res["error"] = "Invalid arguments";
+        return AllocCString(res.Dump(0));
+    }
+
+    zre::AssetRecord rec;
+    std::string warnings, err;
+    bool ok = ctx->project.ImportGltfAsset(
+        sourceFilePath,
+        provider ? provider : "My Files",
+        sourceUrl ? sourceUrl : "",
+        license ? license : "User Owned",
+        attribution ? attribution : "",
+        ctx->meshes, ctx->logger, rec, warnings, err);
+
+    res["success"] = ok;
+    if (ok) {
+        res["guid"] = rec.guid;
+        res["name"] = rec.name;
+        res["relativeThumbnailPath"] = rec.relativeThumbnailPath;
+        res["vertexCount"] = rec.vertexCount;
+        res["triangleCount"] = rec.triangleCount;
+        res["warnings"] = warnings;
+    } else {
+        res["error"] = err;
+        ctx->lastError = err;
+    }
+    return AllocCString(res.Dump(0));
+}
+
+const char* zre_asset_list_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("[]");
+    return AllocCString(ctx->project.GetAssetsJson());
+}
+
+bool zre_play_start(ZREContext* ctx) {
+    if (!ctx) return false;
+    return ctx->playRuntime.StartPlay(ctx->scene, ctx->logger);
+}
+
+bool zre_play_stop(ZREContext* ctx) {
+    if (!ctx) return false;
+    return ctx->playRuntime.StopPlay(ctx->scene, ctx->logger);
+}
+
+bool zre_play_is_playing(ZREContext* ctx) {
+    return ctx ? ctx->playRuntime.IsPlaying() : false;
+}
+
+void zre_play_set_paused(ZREContext* ctx, bool paused) {
+    if (ctx) ctx->playRuntime.SetPaused(paused);
+}
+
+bool zre_play_is_paused(ZREContext* ctx) {
+    return ctx ? ctx->playRuntime.IsPaused() : false;
+}
+
+void zre_play_step(ZREContext* ctx, float deltaSec) {
+    if (ctx) ctx->playRuntime.Step(ctx->scene, deltaSec);
+}
+
+void zre_play_set_input(ZREContext* ctx, float throttle, float brake, float steer, bool handbrake) {
+    if (ctx) ctx->playRuntime.SetInput({throttle, brake, steer, handbrake});
+}
+
+void zre_play_reset_vehicle(ZREContext* ctx) {
+    if (ctx) ctx->playRuntime.ResetVehicle(ctx->scene);
+}
+
+const char* zre_play_get_telemetry_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->playRuntime.GetTelemetryJson());
+}
+
+void zre_log_add(ZREContext* ctx, int level, const char* category, const char* message) {
+    if (!ctx) return;
+    zre::LogLevel lv = zre::LogLevel::Info;
+    if (level == 0) lv = zre::LogLevel::Debug;
+    else if (level == 2) lv = zre::LogLevel::Warning;
+    else if (level >= 3) lv = zre::LogLevel::Error;
+    ctx->logger.Log(lv, category ? category : "App", message ? message : "");
+}
+
+const char* zre_log_get_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("[]");
+    return AllocCString(ctx->logger.ToJson());
+}
+
+void zre_log_clear(ZREContext* ctx) {
+    if (ctx) ctx->logger.Clear();
+}
+
+} // extern "C"

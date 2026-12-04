@@ -1,45 +1,24 @@
-# Development Status
+# ZRE Development Status
 
-Last updated: 2026-11-24 · Version **1.1.0** · **All 11 phases complete** + Easy mode
+**Last Updated:** 2026-12-04  
+**Current Version:** 0.1.0 (Phase 0 + Phase 1 Vertical Slice)
 
-Per-phase details (what, files, decisions, tests, limits): [docs/PHASE_REPORTS.md](docs/PHASE_REPORTS.md).
+## What Actually Works & Is Tested
 
-| Phase | Status |
-|---|---|
-| 1 Foundation (environment, architecture, editor shell, Godot bridge, test scene) | ✅ |
-| 2 Editor (multi-scene, road point drag, box select, Apple-style UI) | ✅ |
-| 3 Block coding (147 blocks, compiler, runtime, Block Studio) | ✅ |
-| 4 Vehicle Studio (GLB/glTF/FBX import, wheel fit, tuning, test drive, engine audio) | ✅ |
-| 5 Track Studio (generator, barriers, sectors, grid, pit lane, racing line) | ✅ |
-| 6 Racing (circuit/sprint/time trial/elimination, AI, replays, sectors) | ✅ |
-| 7 Cinematic graphics (Ultra Max default, time of day, weather, wet roads, headlights, post FX) | ✅ |
-| 8 Open world (terrain sculpt/paint, vegetation, water, buildings, tunnels, traffic, streaming) | ✅ |
-| 9 Tools (Asset Store, UI Studio, Audio Studio, camera modes) | ✅ |
-| 10 iOS (Build Center, touch controls, Xcode export, CI workflow) | ✅ |
-| 11 Release (portable Zino.exe, engine add-ons, docs, samples) | ✅ |
-| Easy mode (Make a Game, Simple/Advanced, Game tab, block recipes, Coach) | ✅ |
+### C++20 Shared Core (`Engine/`)
+- **Compiled & Tested Locally on Windows (`g++ 16.2.0`, CMake 4.4.4, Ninja):**
+  - `zre_core` static library and `zre_tests` executable build cleanly with `-std=c++20 -Wall -Wextra -Wpedantic`.
+  - `ctest --test-dir build-win --output-on-failure` passes **100%** (`TestMathAndPicking`, `TestJsonRoundTrip`, `TestGltfLoader`, `TestProjectSceneUndoImportAndPlay`).
+- **Implemented Systems:**
+  - `Math.hpp`: TRS matrices, Metal `[0, 1]` NDC projection, matrix inversion, Ray-AABB intersection.
+  - `Json.hpp`: Standalone JSON parser and pretty serializer.
+  - `Mesh.cpp`: Built-in primitives (`cube`, `sphere`, `plane`, `cylinder`, `cone`), `track_pad` (asphalt + red/white curbs + checkered start/finish), and `sample_car` (multi-part GT prototype).
+  - `GltfLoader.cpp`: Binary `.glb` (`0x46546C67` magic validation) and JSON `.gltf` parser with auto-generated flat normals when omitted and corrupt-header rejection.
+  - `Scene.cpp` & `CommandStack.cpp`: Stable entity IDs, parent-child hierarchy with cycle guard, ray-picking, 200-step undo/redo.
+  - `Project.cpp`: `.zreproj` v1 atomic save, rolling scene backup, `Backups/recovery.json` autosave recovery, original-preserving asset import, `Licenses/ATTRIBUTION.json`.
+  - `VehicleRuntime.cpp`: Play-mode scene snapshot/restore, 60 Hz fixed-step bicycle dynamics, speed-sensitive steering, handbrake drift grip reduction, automatic 6-speed telemetry, spring-damped chase camera.
 
-## Tests
-- Headless: `.\tools\run-tests.ps1` → **61 tests, 4,670 checks, all passing** (~3 min; includes a real
-  Godot-editor bridge session, full AI races, and real Windows and iOS exports).
-- Windowed self-test (`--zino-selftest=<dir>`): ~42 steps including a real Asset Store download and the Make a Game → Simple mode → recipe → play path; also run
-  against the released Zino.exe.
-- Benchmark (Iris Xe, 1600×900): Ultra Max 8.3 · Ultra 11.2 · High 18.8 · Balanced 30.9 · Performance 31.1 FPS.
-
-## Known limits
-- Ultra Max is slow on this laptop; use toolbar *Preview → Balanced* while editing (game output stays Ultra Max).
-- iOS: the IPA must be compiled and signed on macOS (Xcode, or the generated GitHub Actions workflow);
-  not tested on a physical iPhone. No Android export preset.
-- Blocks are a node graph (Blueprint-style), not Scratch-style snapped stacks.
-- No GDExtension/C++ layer; vehicles use Godot's `VehicleBody3D` with Zino extensions.
-- Poly Haven has no car models; cars come from your own GLB/glTF/FBX files.
-- No installer: the release is a portable folder and needs Godot 4.7.2 for Godot integration and
-  exports (path in `zino_config.json` or Home › Settings).
-- Self-tests add their projects to Recent Projects (remove them with "Remove").
-
-## How to run
-```powershell
-.\tools\run-editor.ps1          # from source
-.\tools\build-release.ps1       # builds builds\ZinoEditor\Zino.exe
-.\tools\run-tests.ps1
-```
+### Native iPadOS App (`Apple/ZREApp/`)
+- **Build Target:** `iOS 17.0+` (`arm64`, Universal iPad/iPhone target with iPad-first landscape workspace).
+- **Compiled & Packaged on GitHub Actions (`macos-26` + Xcode + XcodeGen):** Produces `ZinoRacingEngine-unsigned.ipa` (or signed `.ipa` when Apple signing secrets are provided).
+- **Interactive Hardware Verification Status:** Built and validated in CI (`arm64` Mach-O binary + compiled `default.metallib`). Interactive touch/Apple Pencil/M2 GPU execution on a physical iPad Pro M2 has **not yet been run** by the developer because this session is on Windows without a locally tethered iPad.

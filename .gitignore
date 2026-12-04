@@ -1,17 +1,8 @@
-# Godot
-.godot/
-*.tmp
-# OS / editors
-Thumbs.db
+build/
+build-win/
+build-mac/
+*.xcarchive
+*.xcodeproj
+Apple/build/
 .DS_Store
-.vscode/
-# Local build output
-/builds/
-
-# Test scratch space and release output
-/.test_tmp/
-/builds/
-
-# Generated when building the iPhone/iPad app
-/ZinoEditor/engine_addons.zip
-/ZinoEditor/Builds/
+ZRE_ULTIMATE_MASTER_PROMPT.txt

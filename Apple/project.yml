@@ -1,0 +1,41 @@
+name: ZinoRacingEngine
+options:
+  bundleIdPrefix: com.zinoracing
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++20"
+    CLANG_CXX_LIBRARY: "libc++"
+    HEADER_SEARCH_PATHS:
+      - "$(SRCROOT)/../Engine"
+      - "$(SRCROOT)/ZREApp/Renderer"
+    OTHER_LDFLAGS:
+      - "-lc++"
+targets:
+  ZinoRacingEngine:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ZREApp
+      - path: ../Engine/Core
+      - path: ../Engine/CAPI
+    settings:
+      base:
+        PRODUCT_NAME: ZinoRacingEngine
+        PRODUCT_BUNDLE_IDENTIFIER: com.zinoracing.zre
+        INFOPLIST_FILE: ZREApp/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: ZREApp/Bridge/ZRE-Bridging-Header.h
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    dependencies:
+      - sdk: Metal.framework
+      - sdk: MetalKit.framework
+      - sdk: UIKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: UniformTypeIdentifiers.framework

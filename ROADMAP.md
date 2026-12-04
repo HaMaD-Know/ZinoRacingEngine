@@ -1,62 +1,21 @@
-# Zino Racing Engine — Roadmap
+# ZRE Implementation Roadmap
 
-All phases 1–11 are complete (v1.0.0). Details: docs/PHASE_REPORTS.md. Known limits: DEVELOPMENT_STATUS.md.
-
-## Next (post-1.0 ideas)
-- Scratch-style stacked block view alongside the node graph
-- Android export preset in the Build Center
-- Installer for the Zino Editor
-- GDExtension (C++) vehicle model option
-- Physical-device iOS testing
-
-## Completed (original plan; items marked partial during Phase 1 were finished later)
-
-## Phase 1 — Foundation ✅
-- ✅ Environment inspection and report
-- ✅ Engine decision (Godot 4.7.2) and architecture
-- ✅ Repository and project structure
-- ✅ Zino Editor application shell
-- ✅ Godot editor integration plugin (Zino Bridge)
-- ✅ Working, authenticated connection between both applications (tested end-to-end)
-- ✅ First milestone: home, create/open project, editor, viewport, hierarchy, selection,
-  transform gizmos, save/load, racing test scene with a drivable four-wheel vehicle
-
-## Phase 2 — Editor ✅
-- ✅ Home screen, project management, main editor, hierarchy, viewport, inspector, save/load
-- ✅ Undo/redo, duplicate, delete, multi-select, snapping, ortho views, autosave + recovery
-- ✅ Content browser (browse/open) + asset importer; thumbnails in the Asset Store
-- ✅ Multiple scenes per project in the UI, Save As, scene switching
-- ✅ Box selection, road control-point gizmos in the viewport
-- ✅ Asset Store page on the home screen (replaces the planned Asset Library)
-
-## Phase 3 — Block Coding ✅
-Block editor, categories, typed IR, validator, runtime interpreter, execution trace, code view (readable pseudocode — the runtime executes the IR).
-
-## Phase 4 — Vehicle System ✅
-- ✅ Shared vehicle model (`ZinoVehicle`): suspension, steering, engine RPM, automatic gearbox,
-  brakes, handbrake, downforce, drag; 7 physics profiles as parameter sets
-- ✅ Vehicle Studio (import car models, wheel placement, tuning preview), manual gearbox, audio
-
-## Phase 5 — Track Studio ✅
-- ✅ Spline roads (Catmull-Rom), width, banking, surfaces, edge lines, shoulders, collision
-- ✅ Checkpoint / start-finish / grid entities
-- ✅ Viewport spline editing, barriers, pit lanes, racing line, procedural generation
-
-## Phase 6 — Racing Systems ✅
-RaceManager (countdown, laps, sectors, positions, results), AI opponents.
-
-## Phase 7 — Cinematic Graphics ✅
-- ✅ Presets Ultra Max → Performance, SDFGI, SSR, SSAO, SSIL, volumetric fog, AgX, clear-coat paint
-- ✅ Time of day, weather, wet roads, post-processing editor, profiling tools
-
-## Phase 8 — Open World ✅
-Terrain, streaming, vegetation, traffic.
-
-## Phase 9 — Additional Tools ✅
-UI Studio, Audio Studio, Camera Studio, asset import pipeline.
-
-## Phase 10 — iOS ✅
-Export templates, iOS preset, touch controls designer, Xcode export, GitHub Actions macOS build workflow (signing needs the user's Apple account).
-
-## Phase 11 — Release ✅
-Portable release (Zino.exe + engine add-ons), samples, docs, versioning 1.0.0. An installer is a post-1.0 item.
+| Phase | Name | Status | Scope & Notes |
+| --- | --- | --- | --- |
+| **0** | Workspace & Feasibility Audit | **Done** | Inspected Windows toolchain (`g++ 16.2.0`, `cmake 4.4.4`, `ninja`), GitHub Actions `macos-26` runner, documented architecture & build route. |
+| **1** | App Shell & Core Vertical Slice | **Done (CI-verified)** | Native iPadOS app shell, `.zreproj` manager, Metal 3D viewport, hierarchy, inspector, undo/redo, autosave/recovery, `.glb`/`.gltf` import, Play mode with drivable GT prototype. |
+| **2** | Editor Foundation Hardening | **Partial** | Command stack, dirty tracking, recovery, and schemas exist; multi-select editing, copy/paste, drag-reparenting in hierarchy, and custom shortcut editor remain. |
+| **3** | Asset Pipeline & Online Toolbox | **In Progress** | `My Files` `.glb`/`.gltf` + `Poly Haven` live CC0 models implemented; `ambientCG` v3, `Kenney`, `Sketchfab` OAuth 2.0, textures/audio import, and LOD generation remain. |
+| **4** | Renderer Foundation | **Partial** | PBR GGX + clearcoat, directional sun, hemisphere IBL, MSAA 4x, and presets (`Cinematic` default) exist; shadow cascades, point/spot light shading, textures/normal maps, bloom, and IBL cubemaps remain. |
+| **5** | Physics & Vehicle Framework | **Partial** | 60 Hz fixed-step bicycle vehicle dynamics + tuning parameters exist; multi-body rigid-body collision response, suspension rays, tire curves, and Vehicle Studio remain. |
+| **6** | Track Studio | **Planned** | Spline road authoring, cross-sections, banking, curbs, checkpoints, lap validation. |
+| **7** | World / Environment Studio | **Planned** | Terrain sculpting, roads, foliage, weather, day/night, chunk streaming. |
+| **8** | Race Systems & AI | **Planned** | `RaceManager` state machine, lap/sector timing, AI racing-line drivers. |
+| **9** | UI Maker | **Planned** | Visual responsive HUD/menu designer with live variable bindings. |
+| **10** | ZRE Blocks | **Planned** | Visual block programming editor and sandboxed C++ runtime VM. |
+| **11** | Audio, Animation, Particles, Camera, Input | **Planned** | Engine audio layers, timeline keyframes, VFX, rebindable input manager. |
+| **12** | Debugger, Profiler, QA | **Partial** | Console & live CPU/FPS/thermal profiler implemented; entity debugger & stress tests remain. |
+| **13** | MCP / AI Bridge | **Planned** | Native Streamable HTTP MCP server (`ZRE AI Bridge`) with pairing & scoped permissions. |
+| **14** | Cross-Platform Runtime Backends | **Planned** | Separate exported game runtime with Vulkan / D3D12 / WebGPU backends. |
+| **15** | Build / Export Center | **Partial** | GitHub Actions macOS `.ipa` workflow operational for editor; remote worker protocol & multi-target runtime export remain. |
+| **16** | Polish & Release Readiness | **Planned** | Localization, accessibility audit, full real-device iPad Pro M2 performance verification. |

@@ -1,0 +1,398 @@
+import Foundation
+import simd
+
+struct ZRETransformModel: Codable, Equatable {
+    var position: [Float]
+    var rotationDeg: [Float]
+    var scale: [Float]
+}
+
+struct ZREMeshRendererModel: Codable, Equatable {
+    var meshKey: String
+    var assetGuid: String
+}
+
+struct ZREMaterialModel: Codable, Equatable {
+    var baseColor: [Float]
+    var metallic: Float
+    var roughness: Float
+    var clearcoat: Float
+    var emissive: [Float]
+    var doubleSided: Bool
+}
+
+struct ZRELightModel: Codable, Equatable {
+    var type: String
+    var color: [Float]
+    var intensity: Float
+    var range: Float
+    var castShadows: Bool
+}
+
+struct ZRECameraModel: Codable, Equatable {
+    var fovDeg: Float
+    var nearClip: Float
+    var farClip: Float
+    var isPlayCamera: Bool
+}
+
+struct ZREColliderModel: Codable, Equatable {
+    var shape: String
+    var halfExtents: [Float]
+    var isTrigger: Bool
+}
+
+struct ZREVehicleModel: Codable, Equatable {
+    var preset: String
+    var massKg: Float
+    var maxEngineForce: Float
+    var maxBrakeForce: Float
+    var maxSteerDeg: Float
+    var tireGrip: Float
+    var dragCoeff: Float
+    var wheelbase: Float
+}
+
+struct ZREEntityModel: Codable, Identifiable, Equatable {
+    var id: UInt64
+    var name: String
+    var tag: String
+    var parentId: UInt64
+    var visible: Bool
+    var locked: Bool
+    var transform: ZRETransformModel
+    var meshRenderer: ZREMeshRendererModel?
+    var material: ZREMaterialModel?
+    var light: ZRELightModel?
+    var camera: ZRECameraModel?
+    var collider: ZREColliderModel?
+    var vehicle: ZREVehicleModel?
+}
+
+struct ZREProjectInfoModel: Codable {
+    var loaded: Bool
+    var schemaVersion: Int
+    var engineVersion: String
+    var projectGuid: String
+    var name: String
+    var templateName: String
+    var graphicsPreset: String
+    var activeScene: String
+    var rootDir: String
+}
+
+struct ZREAssetModel: Codable, Identifiable, Equatable {
+    var guid: String
+    var name: String
+    var type: String
+    var originalFilename: String
+    var relativeOriginalPath: String
+    var relativeThumbnailPath: String
+    var sourceProvider: String
+    var sourceUrl: String
+    var license: String
+    var attribution: String
+    var hash: String
+    var fileSizeBytes: UInt64
+    var vertexCount: UInt32
+    var triangleCount: UInt32
+
+    var id: String { guid }
+}
+
+struct ZREImportResultModel: Codable {
+    var success: Bool
+    var guid: String?
+    var name: String?
+    var relativeThumbnailPath: String?
+    var vertexCount: UInt32?
+    var triangleCount: UInt32?
+    var warnings: String?
+    var error: String?
+}
+
+struct ZRELogEntryModel: Codable, Identifiable, Equatable {
+    var id: UInt64
+    var timestamp: String
+    var level: String
+    var category: String
+    var message: String
+}
+
+struct ZRERenderItemModel: Codable {
+    var id: UInt64
+    var meshKey: String
+    var worldMatrix: [Float]
+    var baseColor: [Float]
+    var metallic: Float
+    var roughness: Float
+    var clearcoat: Float
+    var emissive: [Float]
+}
+
+struct ZRERenderLightModel: Codable {
+    var type: String
+    var position: [Float]
+    var direction: [Float]
+    var color: [Float]
+    var intensity: Float
+}
+
+struct ZRERenderListModel: Codable {
+    var items: [ZRERenderItemModel]
+    var lights: [ZRERenderLightModel]
+}
+
+struct ZREVehicleTelemetryModel: Codable {
+    var active: Bool
+    var vehicleEntityId: UInt64
+    var speedKmh: Float
+    var rpm: Float
+    var gear: Int
+    var slipRatio: Float
+    var chaseCamPos: [Float]
+    var chaseCamTarget: [Float]
+}
+
+final class ZREEngineBridge {
+    private let ctx: OpaquePointer
+    private let decoder = JSONDecoder()
+
+    init() {
+        guard let c = zre_create() else {
+            fatalError("Failed to initialize ZRE C++20 Engine Core")
+        }
+        self.ctx = c
+    }
+
+    deinit {
+        zre_destroy(ctx)
+    }
+
+    private func takeString(_ ptr: UnsafePointer<CChar>?) -> String {
+        guard let ptr else { return "" }
+        let s = String(cString: ptr)
+        zre_free_string(ptr)
+        return s
+    }
+
+    var lastError: String {
+        takeString(zre_last_error(ctx))
+    }
+
+    // MARK: - Project
+
+    func createProject(dir: String, name: String, templateName: String) -> Bool {
+        zre_project_create(ctx, dir, name, templateName)
+    }
+
+    func openProject(dir: String) -> Bool {
+        zre_project_open(ctx, dir)
+    }
+
+    func saveProject() -> Bool {
+        zre_project_save(ctx)
+    }
+
+    func autosaveRecovery() -> Bool {
+        zre_project_autosave(ctx)
+    }
+
+    func hasRecovery(dir: String) -> Bool {
+        zre_project_has_recovery(ctx, dir)
+    }
+
+    func recoverProject() -> Bool {
+        zre_project_recover(ctx)
+    }
+
+    func discardRecovery() {
+        zre_project_discard_recovery(ctx)
+    }
+
+    var isDirty: Bool {
+        zre_project_is_dirty(ctx)
+    }
+
+    func setGraphicsPreset(_ preset: String) {
+        zre_project_set_graphics_preset(ctx, preset)
+    }
+
+    func projectInfo() -> ZREProjectInfoModel? {
+        let json = takeString(zre_project_get_info_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREProjectInfoModel.self, from: data)
+    }
+
+    // MARK: - Scene & Entities
+
+    func sceneTree() -> [ZREEntityModel] {
+        let json = takeString(zre_scene_get_tree_json(ctx))
+        guard let data = json.data(using: .utf8) else { return [] }
+        return (try? decoder.decode([ZREEntityModel].self, from: data)) ?? []
+    }
+
+    func createPrimitive(kind: String, name: String = "", parentId: UInt64 = 0) -> UInt64 {
+        zre_entity_create_primitive(ctx, kind, name, parentId)
+    }
+
+    func createFromAsset(guid: String, name: String = "", parentId: UInt64 = 0) -> UInt64 {
+        zre_entity_create_from_asset(ctx, guid, name, parentId)
+    }
+
+    func deleteEntity(_ id: UInt64) -> Bool {
+        zre_entity_delete(ctx, id)
+    }
+
+    func duplicateEntity(_ id: UInt64) -> UInt64 {
+        zre_entity_duplicate(ctx, id)
+    }
+
+    func renameEntity(_ id: UInt64, newName: String) -> Bool {
+        zre_entity_rename(ctx, id, newName)
+    }
+
+    func setEntityFlags(_ id: UInt64, visible: Bool, locked: Bool) -> Bool {
+        zre_entity_set_flags(ctx, id, visible, locked)
+    }
+
+    func reparentEntity(_ id: UInt64, newParentId: UInt64) -> Bool {
+        zre_entity_reparent(ctx, id, newParentId)
+    }
+
+    func setTransform(_ id: UInt64, position: SIMD3<Float>, rotationDeg: SIMD3<Float>, scale: SIMD3<Float>, recordUndo: Bool) -> Bool {
+        zre_entity_set_transform(ctx, id, position.x, position.y, position.z, rotationDeg.x, rotationDeg.y, rotationDeg.z, scale.x, scale.y, scale.z, recordUndo)
+    }
+
+    func setMaterial(_ id: UInt64, baseColor: SIMD4<Float>, metallic: Float, roughness: Float, clearcoat: Float) -> Bool {
+        zre_entity_set_material(ctx, id, baseColor.x, baseColor.y, baseColor.z, baseColor.w, metallic, roughness, clearcoat)
+    }
+
+    func addComponent(_ id: UInt64, type: String) -> Bool {
+        zre_entity_add_component(ctx, id, type)
+    }
+
+    func removeComponent(_ id: UInt64, type: String) -> Bool {
+        zre_entity_remove_component(ctx, id, type)
+    }
+
+    func setVehicle(_ id: UInt64, v: ZREVehicleModel) -> Bool {
+        zre_entity_set_vehicle(ctx, id, v.preset, v.massKg, v.maxEngineForce, v.maxBrakeForce, v.maxSteerDeg, v.tireGrip, v.dragCoeff, v.wheelbase)
+    }
+
+    func setLight(_ id: UInt64, l: ZRELightModel) -> Bool {
+        let r = l.color.count > 0 ? l.color[0] : 1
+        let g = l.color.count > 1 ? l.color[1] : 1
+        let b = l.color.count > 2 ? l.color[2] : 1
+        return zre_entity_set_light(ctx, id, l.type, r, g, b, l.intensity, l.range, l.castShadows)
+    }
+
+    func setCamera(_ id: UInt64, c: ZRECameraModel) -> Bool {
+        zre_entity_set_camera(ctx, id, c.fovDeg, c.nearClip, c.farClip, c.isPlayCamera)
+    }
+
+    func setCollider(_ id: UInt64, c: ZREColliderModel) -> Bool {
+        let hx = c.halfExtents.count > 0 ? c.halfExtents[0] : 0.5
+        let hy = c.halfExtents.count > 1 ? c.halfExtents[1] : 0.5
+        let hz = c.halfExtents.count > 2 ? c.halfExtents[2] : 0.5
+        return zre_entity_set_collider(ctx, id, c.shape, hx, hy, hz, c.isTrigger)
+    }
+
+    func pickRay(origin: SIMD3<Float>, dir: SIMD3<Float>) -> UInt64 {
+        zre_scene_pick_ray(ctx, origin.x, origin.y, origin.z, dir.x, dir.y, dir.z)
+    }
+
+    func worldMatrix(for id: UInt64) -> simd_float4x4? {
+        var arr = [Float](repeating: 0, count: 16)
+        let ok = arr.withUnsafeMutableBufferPointer { buf in
+            zre_entity_get_world_matrix(ctx, id, buf.baseAddress)
+        }
+        guard ok else { return nil }
+        return simd_float4x4(columns: (
+            SIMD4<Float>(arr[0], arr[1], arr[2], arr[3]),
+            SIMD4<Float>(arr[4], arr[5], arr[6], arr[7]),
+            SIMD4<Float>(arr[8], arr[9], arr[10], arr[11]),
+            SIMD4<Float>(arr[12], arr[13], arr[14], arr[15])
+        ))
+    }
+
+    // MARK: - Undo / Redo
+
+    var canUndo: Bool { zre_can_undo(ctx) }
+    var canRedo: Bool { zre_can_redo(ctx) }
+    var undoLabel: String { takeString(zre_undo_label(ctx)) }
+    var redoLabel: String { takeString(zre_redo_label(ctx)) }
+
+    func undo() -> Bool { zre_undo(ctx) }
+    func redo() -> Bool { zre_redo(ctx) }
+
+    // MARK: - Rendering & Meshes
+
+    func meshView(for meshKey: String) -> ZREMeshView? {
+        var view = ZREMeshView()
+        if zre_mesh_get_render_data(ctx, meshKey, &view) {
+            return view
+        }
+        return nil
+    }
+
+    func renderList() -> ZRERenderListModel {
+        let json = takeString(zre_render_list_get_json(ctx))
+        guard let data = json.data(using: .utf8),
+              let model = try? decoder.decode(ZRERenderListModel.self, from: data) else {
+            return ZRERenderListModel(items: [], lights: [])
+        }
+        return model
+    }
+
+    // MARK: - Assets
+
+    func importAsset(path: String, provider: String = "My Files", sourceUrl: String = "", license: String = "User Owned", attribution: String = "") -> ZREImportResultModel {
+        let json = takeString(zre_asset_import_file(ctx, path, provider, sourceUrl, license, attribution))
+        guard let data = json.data(using: .utf8),
+              let res = try? decoder.decode(ZREImportResultModel.self, from: data) else {
+            return ZREImportResultModel(success: false, error: "Failed to decode import result")
+        }
+        return res
+    }
+
+    func assets() -> [ZREAssetModel] {
+        let json = takeString(zre_asset_list_json(ctx))
+        guard let data = json.data(using: .utf8) else { return [] }
+        return (try? decoder.decode([ZREAssetModel].self, from: data)) ?? []
+    }
+
+    // MARK: - Play Mode
+
+    func startPlay() -> Bool { zre_play_start(ctx) }
+    func stopPlay() -> Bool { zre_play_stop(ctx) }
+    var isPlaying: Bool { zre_play_is_playing(ctx) }
+    func setPaused(_ paused: Bool) { zre_play_set_paused(ctx, paused) }
+    var isPaused: Bool { zre_play_is_paused(ctx) }
+    func stepPlay(deltaSec: Float) { zre_play_step(ctx, deltaSec) }
+    func setPlayInput(throttle: Float, brake: Float, steer: Float, handbrake: Bool) {
+        zre_play_set_input(ctx, throttle, brake, steer, handbrake)
+    }
+    func resetVehicle() { zre_play_reset_vehicle(ctx) }
+    func playTelemetry() -> ZREVehicleTelemetryModel? {
+        let json = takeString(zre_play_get_telemetry_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREVehicleTelemetryModel.self, from: data)
+    }
+
+    // MARK: - Logs
+
+    func log(level: Int32 = 1, category: String, message: String) {
+        zre_log_add(ctx, level, category, message)
+    }
+
+    func logs() -> [ZRELogEntryModel] {
+        let json = takeString(zre_log_get_json(ctx))
+        guard let data = json.data(using: .utf8) else { return [] }
+        return (try? decoder.decode([ZRELogEntryModel].self, from: data)) ?? []
+    }
+
+    func clearLogs() {
+        zre_log_clear(ctx)
+    }
+}
