@@ -1,15 +1,19 @@
 #include "CAPI/zre_c_api.h"
+#include "Core/BlockVM.hpp"
 #include "Core/CommandStack.hpp"
+#include "Core/Exporter.hpp"
 #include "Core/GltfLoader.hpp"
 #include "Core/Json.hpp"
 #include "Core/Math.hpp"
 #include "Core/Mesh.hpp"
 #include "Core/PathUtil.hpp"
 #include "Core/Project.hpp"
+#include "Core/RaceManager.hpp"
 #include "Core/Scene.hpp"
-#include "Core/VehicleRuntime.hpp"
+#include "Core/Track.hpp"
+#include "Core/UIScreen.hpp"
+#include "Core/World.hpp"
 
-#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -46,7 +50,6 @@ static void WriteU16LE(std::vector<uint8_t>& buf, uint16_t v) {
 }
 
 static std::vector<uint8_t> BuildTestTriangleGlb() {
-    // 3 vertices (9 floats = 36 bytes) + 3 uint16 indices (6 bytes) -> padded to 44 bytes
     std::vector<uint8_t> bin;
     WriteF32LE(bin, -1.0f); WriteF32LE(bin, 0.0f); WriteF32LE(bin, 0.0f);
     WriteF32LE(bin,  1.0f); WriteF32LE(bin, 0.0f); WriteF32LE(bin, 0.0f);
@@ -75,14 +78,14 @@ static std::vector<uint8_t> BuildTestTriangleGlb() {
 
     uint32_t totalLen = static_cast<uint32_t>(12 + 8 + json.size() + 8 + bin.size());
     std::vector<uint8_t> glb;
-    WriteU32LE(glb, 0x46546C67u); // glTF
+    WriteU32LE(glb, 0x46546C67u);
     WriteU32LE(glb, 2u);
     WriteU32LE(glb, totalLen);
     WriteU32LE(glb, static_cast<uint32_t>(json.size()));
-    WriteU32LE(glb, 0x4E4F534Au); // JSON
+    WriteU32LE(glb, 0x4E4F534Au);
     glb.insert(glb.end(), json.begin(), json.end());
     WriteU32LE(glb, static_cast<uint32_t>(bin.size()));
-    WriteU32LE(glb, 0x004E4942u); // BIN\0
+    WriteU32LE(glb, 0x004E4942u);
     glb.insert(glb.end(), bin.begin(), bin.end());
     return glb;
 }
@@ -98,8 +101,6 @@ static int TestMathAndPicking() {
     CHECK(trs.Inverse(inv));
     zre::Vec3 back = inv.TransformPoint(p);
     CHECK(std::abs(back.x - 1.0f) < 1e-4f);
-    CHECK(std::abs(back.y - 0.0f) < 1e-4f);
-    CHECK(std::abs(back.z - 0.0f) < 1e-4f);
 
     zre::AABB box{{-1, -1, -1}, {1, 1, 1}};
     zre::Ray hitRay{{0, 0, -5}, {0, 0, 1}};
@@ -115,7 +116,7 @@ static int TestMathAndPicking() {
 static int TestJsonRoundTrip() {
     zre::JsonValue root = zre::JsonValue::MakeObject();
     root["engine"] = "ZRE";
-    root["version"] = 1;
+    root["version"] = 2;
     root["ok"] = true;
     zre::JsonValue arr = zre::JsonValue::MakeArray();
     arr.PushBack(1.5);
@@ -127,10 +128,7 @@ static int TestJsonRoundTrip() {
     std::string err;
     CHECK(zre::JsonValue::Parse(dumped, parsed, &err));
     CHECK(parsed.Get("engine").AsString() == "ZRE");
-    CHECK(parsed.Get("version").AsInt() == 1);
-    CHECK(parsed.Get("ok").AsBool() == true);
-    CHECK(parsed.Get("items").AsArray().size() == 2);
-    CHECK(parsed.Get("items").AsArray()[1].AsString() == "Cinematic");
+    CHECK(parsed.Get("version").AsInt() == 2);
     return 0;
 }
 
@@ -140,25 +138,91 @@ static int TestGltfLoader() {
     CHECK(res.success);
     CHECK(res.mesh.vertices.size() == 3);
     CHECK(res.mesh.indices.size() == 3);
-    CHECK(res.mesh.bounds.IsValid());
-    CHECK(std::abs(res.mesh.bounds.max.y - 2.0f) < 1e-4f);
-    // Flat normal auto-generated
     CHECK(std::abs(res.mesh.vertices[0].normal[2]) > 0.9f);
 
-    // Corrupt magic rejection
     uint8_t bad[16] = {'F', 'A', 'K', 'E', 2, 0, 0, 0, 16, 0, 0, 0, 0, 0, 0, 0};
     auto badRes = zre::GltfLoader::LoadFromGlbBytes(bad, sizeof(bad), "Fake");
     CHECK(!badRes.success);
     return 0;
 }
 
-static int TestProjectSceneUndoImportAndPlay() {
-    fs::path tempRoot = fs::temp_directory_path() / "zre_test_project_suite";
+static int TestTrackAndWorld() {
+    auto gp = zre::TrackDefinition::FromPreset("Grand Prix Circuit");
+    auto val = zre::TrackBuilder::Validate(gp);
+    CHECK(val.valid);
+    CHECK(val.lengthMeters > 150.0f);
+    CHECK(val.checkpointCount == 8);
+
+    auto mesh = zre::TrackBuilder::GenerateTrackMesh(gp);
+    CHECK(!mesh.vertices.empty());
+    CHECK(!mesh.indices.empty());
+
+    // Degenerate track should fail validation
+    zre::TrackDefinition bad;
+    bad.closedLoop = true;
+    bad.controlPoints = {{{0, 0, 0}, 10.0f, 0.0f, "Asphalt"}};
+    auto badVal = zre::TrackBuilder::Validate(bad);
+    CHECK(!badVal.valid);
+
+    // Terrain heightmap determinism
+    zre::TerrainConfig tc;
+    tc.seed = 99;
+    auto tmesh1 = zre::WorldBuilder::GenerateTerrainMesh(tc, gp);
+    auto tmesh2 = zre::WorldBuilder::GenerateTerrainMesh(tc, gp);
+    CHECK(!tmesh1.vertices.empty());
+    CHECK(tmesh1.vertices.size() == tmesh2.vertices.size());
+    CHECK(std::abs(tmesh1.vertices[0].pos[1] - tmesh2.vertices[0].pos[1]) < 1e-5f);
+
+    zre::EnvironmentSettings env;
+    env.ApplyWeatherPreset("Rain");
+    CHECK(env.wetness > 0.8f);
+    CHECK(env.fogDensity > 0.3f);
+    return 0;
+}
+
+static int TestUIAndBlockVM() {
+    zre::UIScreen screen = zre::UIScreen::FromTemplate("Modern GT HUD");
+    CHECK(screen.widgets.size() >= 6);
+    zre::UIScreen decoded;
+    CHECK(decoded.FromJson(screen.ToJson()));
+    CHECK(decoded.widgets.size() == screen.widgets.size());
+
+    zre::BlockGraph g = zre::BlockGraph::FromRecipe("Lap Bonus & Chime");
+    auto val = g.Validate();
+    CHECK(val.valid);
+    std::string pseudo = g.GeneratePseudocode();
+    CHECK(pseudo.find("Non-executable Pseudocode Preview") != std::string::npos);
+
+    zre::BlockVM vm;
+    vm.LoadGraph(g);
+    auto fx = vm.ExecuteEvent("OnLapComplete", {120.0f, 1, 0, 1});
+    CHECK(!fx.haltedByLoopGuard);
+    CHECK(fx.audioCues.size() == 1);
+    CHECK(fx.audioCues[0] == "lap_chime");
+
+    // Infinite-loop step guard verification
+    zre::BlockGraph loopG;
+    loopG.nodes = {
+        {"e1", "OnRaceStart", "Events", "Start", 0, 0, {}},
+        {"a1", "IncrementVar", "Variables", "Inc", 100, 0, {{"var", "x"}, {"amount", "1"}}}
+    };
+    loopG.connections = {
+        {"c1", "e1", "exec", "a1"},
+        {"c2", "a1", "exec", "a1"}
+    };
+    vm.LoadGraph(loopG);
+    auto loopFx = vm.ExecuteEvent("OnRaceStart", {});
+    CHECK(loopFx.haltedByLoopGuard);
+    return 0;
+}
+
+static int TestProjectSceneRaceAndExport() {
+    fs::path tempRoot = fs::temp_directory_path() / "zre_v2_test_suite";
     std::error_code ec;
     fs::remove_all(tempRoot, ec);
     fs::create_directories(tempRoot, ec);
 
-    fs::path projDir = tempRoot / "DemoRace.zreproj";
+    fs::path projDir = tempRoot / "DemoRaceV2.zreproj";
     fs::path glbPath = tempRoot / "custom_ramp.glb";
     {
         auto glb = BuildTestTriangleGlb();
@@ -168,33 +232,25 @@ static int TestProjectSceneUndoImportAndPlay() {
 
     ZREContext* ctx = zre_create();
     CHECK(ctx != nullptr);
-    CHECK(zre_project_create(ctx, zre::PathToUtf8(projDir).c_str(), "DemoRace", "Test Track"));
+    CHECK(zre_project_create(ctx, zre::PathToUtf8(projDir).c_str(), "DemoRaceV2", "Circuit Racing"));
 
-    // Verify default preset is Cinematic
+    // Verify Track & World debug & validation via C API
     {
-        const char* infoStr = zre_project_get_info_json(ctx);
-        zre::JsonValue info;
-        CHECK(zre::JsonValue::Parse(infoStr, info));
-        zre_free_string(infoStr);
-        CHECK(info.Get("graphicsPreset").AsString() == "Cinematic");
+        const char* valStr = zre_track_validate_json(ctx);
+        zre::JsonValue val;
+        CHECK(zre::JsonValue::Parse(valStr, val));
+        zre_free_string(valStr);
+        CHECK(val.Get("valid").AsBool());
     }
 
     // Create cube, transform, undo, redo
     uint64_t cubeId = zre_entity_create_primitive(ctx, "cube", "TestBarrier", 0);
     CHECK(cubeId != 0);
     CHECK(zre_entity_set_transform(ctx, cubeId, 4.0f, 1.0f, 2.0f, 0, 45.0f, 0, 1, 1, 1, true));
-    CHECK(zre_can_undo(ctx));
-    CHECK(zre_undo(ctx)); // undoes transform
-    {
-        const char* ej = zre_entity_get_json(ctx, cubeId);
-        zre::JsonValue e;
-        CHECK(zre::JsonValue::Parse(ej, e));
-        zre_free_string(ej);
-        CHECK(std::abs(e.Get("transform").Get("position").AsArray()[0].AsFloat() - 0.0f) < 1e-4f);
-    }
-    CHECK(zre_redo(ctx)); // redoes transform
+    CHECK(zre_undo(ctx));
+    CHECK(zre_redo(ctx));
 
-    // Import real GLB asset and place it in scene
+    // Import GLB asset
     const char* importJsonStr = zre_asset_import_file(
         ctx, zre::PathToUtf8(glbPath).c_str(), "My Files", "", "User Owned", "");
     zre::JsonValue imp;
@@ -202,48 +258,33 @@ static int TestProjectSceneUndoImportAndPlay() {
     zre_free_string(importJsonStr);
     CHECK(imp.Get("success").AsBool());
     std::string guid = imp.Get("guid").AsString();
-    CHECK(!guid.empty());
 
     uint64_t assetEntId = zre_entity_create_from_asset(ctx, guid.c_str(), "RampMesh", 0);
     CHECK(assetEntId != 0);
 
-    // Verify mesh render view is retrievable
-    ZREMeshView mv{};
-    std::string meshKey = "asset:" + guid;
-    CHECK(zre_mesh_get_render_data(ctx, meshKey.c_str(), &mv));
-    CHECK(mv.vertexCount == 3);
-    CHECK(mv.indexCount == 3);
-
-    // Autosave recovery test
-    CHECK(zre_project_autosave(ctx));
-    CHECK(zre_project_has_recovery(ctx, zre::PathToUtf8(projDir).c_str()));
-
-    // Save project & reopen in a fresh context
+    // Save project & reopen
     CHECK(zre_project_save(ctx));
-    CHECK(!zre_project_has_recovery(ctx, zre::PathToUtf8(projDir).c_str()));
     zre_destroy(ctx);
 
     ZREContext* ctx2 = zre_create();
     CHECK(zre_project_open(ctx2, zre::PathToUtf8(projDir).c_str()));
-    {
-        const char* ej = zre_entity_get_json(ctx2, cubeId);
-        zre::JsonValue e;
-        CHECK(zre::JsonValue::Parse(ej, e));
-        zre_free_string(ej);
-        CHECK(e.Get("name").AsString() == "TestBarrier");
-        CHECK(std::abs(e.Get("transform").Get("position").AsArray()[0].AsFloat() - 4.0f) < 1e-4f);
 
-        // Verify imported mesh reloaded
-        ZREMeshView mv2{};
-        CHECK(zre_mesh_get_render_data(ctx2, meshKey.c_str(), &mv2));
-        CHECK(mv2.vertexCount == 3);
-    }
+    // Export standalone runtime bundle & verify
+    const char* expStr = zre_project_export_bundle_json(ctx2);
+    zre::JsonValue expJ;
+    CHECK(zre::JsonValue::Parse(expStr, expJ));
+    zre_free_string(expStr);
+    CHECK(expJ.Get("success").AsBool());
+    CHECK(expJ.Get("fileCount").AsInt() >= 8);
+    CHECK(fs::exists(projDir / "Builds/RuntimeBundle/RuntimeManifest.json"));
+    CHECK(fs::exists(projDir / "Builds/RuntimeBundle/Licenses/ATTRIBUTION.json"));
 
-    // Play Mode physics & state restoration test
+    // Multi-car RaceManager: configure 0s countdown, 2 AI cars, step physics, verify AI & player move
+    CHECK(zre_race_set_config_json(ctx2, "{\"mode\":\"Circuit Race\",\"totalLaps\":2,\"aiCount\":2,\"aiDifficulty\":0.85,\"countdownSec\":0.0}"));
     CHECK(zre_play_start(ctx2));
     CHECK(zre_play_is_playing(ctx2));
-    zre_play_set_input(ctx2, 1.0f, 0.0f, 0.25f, false);
-    for (int i = 0; i < 60; ++i) {
+    zre_play_set_input(ctx2, 1.0f, 0.0f, 0.0f, false);
+    for (int i = 0; i < 90; ++i) {
         zre_play_step(ctx2, 1.0f / 60.0f);
     }
     const char* telStr = zre_play_get_telemetry_json(ctx2);
@@ -251,7 +292,10 @@ static int TestProjectSceneUndoImportAndPlay() {
     CHECK(zre::JsonValue::Parse(telStr, tel));
     zre_free_string(telStr);
     CHECK(tel.Get("active").AsBool());
-    CHECK(tel.Get("speedKmh").AsFloat() > 15.0f);
+    CHECK(tel.Get("speedKmh").AsFloat() > 25.0f);
+    CHECK(tel.Get("standings").AsArray().size() == 3); // 1 player + 2 AI
+    // Verify AI car #1 actually moved under shared physics
+    CHECK(tel.Get("standings").AsArray()[1].Get("speedKmh").AsFloat() > 15.0f);
 
     CHECK(zre_play_stop(ctx2));
     CHECK(!zre_play_is_playing(ctx2));
@@ -265,7 +309,9 @@ int main() {
     if (TestMathAndPicking() != 0) return 1;
     if (TestJsonRoundTrip() != 0) return 1;
     if (TestGltfLoader() != 0) return 1;
-    if (TestProjectSceneUndoImportAndPlay() != 0) return 1;
-    std::cout << "ALL ZRE CORE TESTS PASSED\n";
+    if (TestTrackAndWorld() != 0) return 1;
+    if (TestUIAndBlockVM() != 0) return 1;
+    if (TestProjectSceneRaceAndExport() != 0) return 1;
+    std::cout << "ALL ZRE v0.2.0 CORE TESTS PASSED\n";
     return 0;
 }

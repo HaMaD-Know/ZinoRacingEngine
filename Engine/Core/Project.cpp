@@ -182,7 +182,7 @@ bool ProjectManager::CreateProject(const std::string& projectDir,
 
     info_ = ProjectInfo{};
     info_.schemaVersion = 1;
-    info_.engineVersion = "0.1.0";
+    info_.engineVersion = "0.2.0";
     info_.projectGuid = GenerateGuid();
     info_.name = projectName.empty() ? "UntitledRacingGame" : projectName;
     info_.templateName = templateName.empty() ? "Test Track" : templateName;
@@ -326,6 +326,72 @@ bool ProjectManager::SaveProject(const Scene& scene, Logger& logger, std::string
     DiscardRecovery();
     logger.Info("Project", "Saved project '" + info_.name + "'");
     return true;
+}
+
+bool ProjectManager::SaveStudios(const ProjectStudios& studios, Logger& logger, std::string& outErr) {
+    if (!loaded_) return true;
+    fs::path root = PathFromUtf8(info_.rootDir);
+    if (!AtomicWriteText(root / "Tracks/MainTrack.json", studios.track.ToJson().Dump(2), outErr)) return false;
+
+    JsonValue worldDoc = JsonValue::MakeObject();
+    worldDoc["environment"] = studios.environment.ToJson();
+    worldDoc["terrain"] = studios.terrain.ToJson();
+    if (!AtomicWriteText(root / "Worlds/Environment.json", worldDoc.Dump(2), outErr)) return false;
+    if (!AtomicWriteText(root / "Config/RaceConfig.json", studios.raceConfig.ToJson().Dump(2), outErr)) return false;
+    if (!AtomicWriteText(root / "UI/MainHUD.json", studios.uiScreen.ToJson().Dump(2), outErr)) return false;
+    if (!AtomicWriteText(root / "Blocks/GameRules.json", studios.blockGraph.ToJson().Dump(2), outErr)) return false;
+    logger.Debug("Project", "Saved studio assets (Track, World, Race, UI, Blocks)");
+    return true;
+}
+
+void ProjectManager::LoadOrInitStudios(const std::string& templateName,
+                                       ProjectStudios& studios,
+                                       MeshLibrary& meshes,
+                                       Logger& logger) {
+    std::string trackPreset = "Grand Prix Circuit";
+    if (templateName == "Drift Course") trackPreset = "Drift Touge";
+    else if (templateName == "Drag Strip") trackPreset = "Drag Strip";
+    studios.track = TrackDefinition::FromPreset(trackPreset);
+    studios.environment = EnvironmentSettings{};
+    studios.environment.ApplyWeatherPreset("Clear");
+    studios.terrain = TerrainConfig{};
+    studios.raceConfig = RaceConfig{};
+    if (templateName == "Drift Course") studios.raceConfig.mode = "Drift Challenge";
+    else if (templateName == "Drag Strip") studios.raceConfig.mode = "Drag Race";
+
+    std::string uiTmpl = "Modern GT HUD";
+    if (templateName == "Drift Course") uiTmpl = "Drift HUD";
+    else if (templateName == "Drag Strip") uiTmpl = "Drag Strip HUD";
+    studios.uiScreen = UIScreen::FromTemplate(uiTmpl);
+    studios.blockGraph = BlockGraph::FromRecipe("Lap Bonus & Chime");
+
+    if (loaded_) {
+        fs::path root = PathFromUtf8(info_.rootDir);
+        std::string text, err;
+        JsonValue j;
+        if (ReadTextFile(root / "Tracks/MainTrack.json", text, err) && JsonValue::Parse(text, j)) {
+            studios.track.FromJson(j);
+        }
+        if (ReadTextFile(root / "Worlds/Environment.json", text, err) && JsonValue::Parse(text, j)) {
+            studios.environment.FromJson(j.Get("environment"));
+            studios.terrain.FromJson(j.Get("terrain"));
+        }
+        if (ReadTextFile(root / "Config/RaceConfig.json", text, err) && JsonValue::Parse(text, j)) {
+            studios.raceConfig.FromJson(j);
+        }
+        if (ReadTextFile(root / "UI/MainHUD.json", text, err) && JsonValue::Parse(text, j)) {
+            studios.uiScreen.FromJson(j);
+        }
+        if (ReadTextFile(root / "Blocks/GameRules.json", text, err) && JsonValue::Parse(text, j)) {
+            studios.blockGraph.FromJson(j);
+        }
+    }
+
+    meshes.RegisterMesh("track:active", TrackBuilder::GenerateTrackMesh(studios.track));
+    if (studios.terrain.enabled) {
+        meshes.RegisterMesh("world:terrain", WorldBuilder::GenerateTerrainMesh(studios.terrain, studios.track));
+    }
+    logger.Info("Track", "Loaded track '" + studios.track.name + "' and terrain");
 }
 
 bool ProjectManager::WriteAutosaveRecovery(const Scene& scene, Logger& logger) {

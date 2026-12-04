@@ -116,6 +116,8 @@ static bool ParseGltfDocument(const JsonValue& root,
     const auto& bufferViews = root.Get("bufferViews").AsArray();
     const auto& meshes = root.Get("meshes").AsArray();
     const auto& materials = root.Get("materials").AsArray();
+    const auto& textures = root.Get("textures").AsArray();
+    const auto& images = root.Get("images").AsArray();
 
     if (meshes.empty()) {
         res.error = "glTF contains no meshes";
@@ -200,6 +202,39 @@ static bool ParseGltfDocument(const JsonValue& root,
                     baseColor.y = bcf[1].AsFloat(1.0f);
                     baseColor.z = bcf[2].AsFloat(1.0f);
                     baseColor.w = bcf[3].AsFloat(1.0f);
+                }
+                if (res.mesh.embeddedBaseColorImage.empty() && pbr.Has("baseColorTexture")) {
+                    int texIdx = pbr.Get("baseColorTexture").Get("index").AsInt(-1);
+                    if (texIdx >= 0 && static_cast<size_t>(texIdx) < textures.size()) {
+                        int imgIdx = textures[texIdx].Get("source").AsInt(-1);
+                        if (imgIdx >= 0 && static_cast<size_t>(imgIdx) < images.size()) {
+                            const auto& img = images[imgIdx];
+                            res.mesh.embeddedBaseColorMime = img.Get("mimeType").AsString("image/png");
+                            if (img.Has("bufferView")) {
+                                int bvIdx = img.Get("bufferView").AsInt(-1);
+                                if (bvIdx >= 0 && static_cast<size_t>(bvIdx) < bufferViews.size()) {
+                                    const auto& bv = bufferViews[bvIdx];
+                                    int bufIdx = bv.Get("buffer").AsInt(0);
+                                    size_t off = static_cast<size_t>(bv.Get("byteOffset").AsUInt64(0));
+                                    size_t len = static_cast<size_t>(bv.Get("byteLength").AsUInt64(0));
+                                    if (bufIdx >= 0 && static_cast<size_t>(bufIdx) < buffers.size() &&
+                                        len > 0 && off + len <= buffers[bufIdx].size()) {
+                                        res.mesh.embeddedBaseColorImage.assign(
+                                            buffers[bufIdx].begin() + off,
+                                            buffers[bufIdx].begin() + off + len);
+                                    }
+                                }
+                            } else if (img.Has("uri")) {
+                                std::string uri = img.Get("uri").AsString();
+                                if (uri.rfind("data:", 0) == 0) {
+                                    auto comma = uri.find(',');
+                                    if (comma != std::string::npos) {
+                                        DecodeBase64(uri.substr(comma + 1), res.mesh.embeddedBaseColorImage);
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

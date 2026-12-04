@@ -43,6 +43,7 @@ void zre_project_discard_recovery(ZREContext* ctx);
 bool zre_project_is_dirty(ZREContext* ctx);
 bool zre_project_set_graphics_preset(ZREContext* ctx, const char* presetName);
 const char* zre_project_get_info_json(ZREContext* ctx);
+const char* zre_project_export_bundle_json(ZREContext* ctx);
 
 // Scene & Entities
 const char* zre_scene_get_tree_json(ZREContext* ctx);
@@ -99,8 +100,9 @@ bool zre_redo(ZREContext* ctx);
 const char* zre_undo_label(ZREContext* ctx);
 const char* zre_redo_label(ZREContext* ctx);
 
-// Meshes & Render State
+// Meshes, Textures & Render State
 bool zre_mesh_get_render_data(ZREContext* ctx, const char* meshKey, ZREMeshView* outView);
+bool zre_mesh_get_embedded_texture(ZREContext* ctx, const char* meshKey, const uint8_t** outBytes, uint32_t* outSize);
 const char* zre_render_list_get_json(ZREContext* ctx);
 
 // Assets
@@ -112,7 +114,22 @@ const char* zre_asset_import_file(ZREContext* ctx,
                                   const char* attribution);
 const char* zre_asset_list_json(ZREContext* ctx);
 
-// Play Mode & Vehicle Simulation
+// Track Studio
+const char* zre_track_get_json(ZREContext* ctx);
+bool zre_track_set_json(ZREContext* ctx, const char* jsonText);
+bool zre_track_load_preset(ZREContext* ctx, const char* presetName);
+const char* zre_track_validate_json(ZREContext* ctx);
+const char* zre_track_get_debug_json(ZREContext* ctx);
+
+// World / Environment Studio
+const char* zre_world_get_json(ZREContext* ctx);
+bool zre_world_set_json(ZREContext* ctx, const char* jsonText);
+bool zre_world_apply_weather(ZREContext* ctx, const char* weatherPreset);
+bool zre_world_regenerate_terrain(ZREContext* ctx);
+
+// Race Manager & Play Mode
+const char* zre_race_get_config_json(ZREContext* ctx);
+bool zre_race_set_config_json(ZREContext* ctx, const char* jsonText);
 bool zre_play_start(ZREContext* ctx);
 bool zre_play_stop(ZREContext* ctx);
 bool zre_play_is_playing(ZREContext* ctx);
@@ -122,6 +139,20 @@ void zre_play_step(ZREContext* ctx, float deltaSec);
 void zre_play_set_input(ZREContext* ctx, float throttle, float brake, float steer, bool handbrake);
 void zre_play_reset_vehicle(ZREContext* ctx);
 const char* zre_play_get_telemetry_json(ZREContext* ctx);
+
+// UI Maker
+const char* zre_ui_get_json(ZREContext* ctx);
+bool zre_ui_set_json(ZREContext* ctx, const char* jsonText);
+bool zre_ui_load_template(ZREContext* ctx, const char* templateName);
+
+// ZRE Blocks
+const char* zre_blocks_get_json(ZREContext* ctx);
+bool zre_blocks_set_json(ZREContext* ctx, const char* jsonText);
+bool zre_blocks_load_recipe(ZREContext* ctx, const char* recipeName);
+const char* zre_blocks_validate_json(ZREContext* ctx);
+const char* zre_blocks_pseudocode(ZREContext* ctx);
+const char* zre_blocks_execute_event(ZREContext* ctx, const char* eventKind, float speedKmh);
+const char* zre_blocks_get_trace_json(ZREContext* ctx);
 
 // Logger
 void zre_log_add(ZREContext* ctx, int level, const char* category, const char* message);

@@ -143,20 +143,208 @@ struct ZRERenderListModel: Codable {
     var lights: [ZRERenderLightModel]
 }
 
+struct ZREStandingEntry: Codable, Identifiable, Equatable {
+    var name: String
+    var isPlayer: Bool
+    var rank: Int
+    var lap: Int
+    var speedKmh: Float
+    var finished: Bool
+    var finishTimeSec: Float
+
+    var id: String { "\(rank)_\(name)" }
+}
+
 struct ZREVehicleTelemetryModel: Codable {
     var active: Bool
     var vehicleEntityId: UInt64
+    var raceState: String
+    var mode: String
+    var countdownSec: Float
+    var raceClockSec: Float
     var speedKmh: Float
     var rpm: Float
     var gear: Int
     var slipRatio: Float
+    var currentLap: Int
+    var totalLaps: Int
+    var lastLapSec: Float
+    var bestLapSec: Float
+    var position: Int
+    var totalRacers: Int
+    var driftScore: Float
+    var finished: Bool
     var chaseCamPos: [Float]
     var chaseCamTarget: [Float]
+    var standings: [ZREStandingEntry]
+    var audioCues: [String]
+    var toasts: [String]
+}
+
+// MARK: - Studio Models
+
+struct ZRETrackControlPointModel: Codable, Equatable, Identifiable {
+    var position: [Float]
+    var width: Float
+    var bankingDeg: Float
+    var surfaceType: String
+    var id: String { "\(position)_\(width)_\(bankingDeg)" }
+}
+
+struct ZRETrackDefinitionModel: Codable, Equatable {
+    var name: String
+    var preset: String
+    var closedLoop: Bool
+    var barrierHeight: Float
+    var checkpointsPerLap: Int
+    var controlPoints: [ZRETrackControlPointModel]
+}
+
+struct ZRETrackValidationModel: Codable {
+    var valid: Bool
+    var lengthMeters: Float
+    var checkpointCount: Int
+    var warnings: [String]
+    var errors: [String]
+}
+
+struct ZRETrackDebugCheckpoint: Codable {
+    var index: Int
+    var x: Float
+    var y: Float
+    var z: Float
+    var width: Float
+}
+
+struct ZRETrackDebugModel: Codable {
+    var racingLine: [[Float]]
+    var closedLoop: Bool
+    var checkpoints: [ZRETrackDebugCheckpoint]
+}
+
+struct ZREEnvironmentModel: Codable, Equatable {
+    var timeOfDay: Float
+    var weather: String
+    var fogDensity: Float
+    var wetness: Float
+    var windStrength: Float
+    var sunDirection: [Float]
+    var sunColor: [Float]
+    var sunIntensity: Float
+    var skyZenith: [Float]
+    var skyHorizon: [Float]
+    var fogColor: [Float]
+}
+
+struct ZRETerrainModel: Codable, Equatable {
+    var enabled: Bool
+    var seed: Int
+    var gridSize: Int
+    var worldSize: Float
+    var maxHeight: Float
+    var trackClearance: Float
+}
+
+struct ZREWorldModel: Codable, Equatable {
+    var environment: ZREEnvironmentModel
+    var terrain: ZRETerrainModel
+}
+
+struct ZRERaceConfigModel: Codable, Equatable {
+    var mode: String
+    var totalLaps: Int
+    var aiCount: Int
+    var aiDifficulty: Float
+    var countdownSec: Float
+}
+
+struct ZREUIWidgetModel: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+    var type: String
+    var x: Float
+    var y: Float
+    var width: Float
+    var height: Float
+    var text: String
+    var colorHex: String
+    var bgColorHex: String
+    var fontSize: Float
+    var visible: Bool
+    var dataBinding: String
+    var actionBinding: String
+}
+
+struct ZREUIScreenModel: Codable, Equatable {
+    var name: String
+    var templateName: String
+    var widgets: [ZREUIWidgetModel]
+}
+
+struct ZREBlockVariableModel: Codable, Identifiable, Equatable {
+    var name: String
+    var type: String
+    var value: String
+    var id: String { name }
+}
+
+struct ZREBlockNodeModel: Codable, Identifiable, Equatable {
+    var id: String
+    var kind: String
+    var category: String
+    var title: String
+    var x: Float
+    var y: Float
+    var params: [String: String]
+}
+
+struct ZREBlockConnectionModel: Codable, Identifiable, Equatable {
+    var id: String
+    var fromNodeId: String
+    var fromPort: String
+    var toNodeId: String
+}
+
+struct ZREBlockGraphModel: Codable, Equatable {
+    var schemaVersion: Int
+    var name: String
+    var variables: [ZREBlockVariableModel]
+    var nodes: [ZREBlockNodeModel]
+    var connections: [ZREBlockConnectionModel]
+}
+
+struct ZREBlockValidationModel: Codable {
+    var valid: Bool
+    var errors: [String]
+    var warnings: [String]
+}
+
+struct ZREBlockTraceEntryModel: Codable, Identifiable {
+    var event: String
+    var nodeId: String
+    var detail: String
+    var id: String { "\(event)_\(nodeId)_\(detail)" }
+}
+
+struct ZREBlockTraceResponseModel: Codable {
+    var variables: [String: String]
+    var trace: [ZREBlockTraceEntryModel]
+}
+
+struct ZREExportReportModel: Codable {
+    var success: Bool
+    var outputDir: String
+    var manifestChecksum: String
+    var fileCount: Int
+    var exportedFiles: [String]
+    var warnings: [String]
+    var error: String
 }
 
 final class ZREEngineBridge {
     private let ctx: OpaquePointer
     private let decoder = JSONDecoder()
+    private let encoder = JSONEncoder()
 
     init() {
         guard let c = zre_create() else {
@@ -222,6 +410,12 @@ final class ZREEngineBridge {
         let json = takeString(zre_project_get_info_json(ctx))
         guard let data = json.data(using: .utf8) else { return nil }
         return try? decoder.decode(ZREProjectInfoModel.self, from: data)
+    }
+
+    func exportRuntimeBundle() -> ZREExportReportModel? {
+        let json = takeString(zre_project_export_bundle_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREExportReportModel.self, from: data)
     }
 
     // MARK: - Scene & Entities
@@ -336,6 +530,16 @@ final class ZREEngineBridge {
         return nil
     }
 
+    func embeddedTextureData(for meshKey: String) -> Data? {
+        var ptr: UnsafePointer<UInt8>?
+        var size: UInt32 = 0
+        guard zre_mesh_get_embedded_texture(ctx, meshKey, &ptr, &size),
+              let ptr, size > 0 else {
+            return nil
+        }
+        return Data(bytes: ptr, count: Int(size))
+    }
+
     func renderList() -> ZRERenderListModel {
         let json = takeString(zre_render_list_get_json(ctx))
         guard let data = json.data(using: .utf8),
@@ -362,7 +566,71 @@ final class ZREEngineBridge {
         return (try? decoder.decode([ZREAssetModel].self, from: data)) ?? []
     }
 
-    // MARK: - Play Mode
+    // MARK: - Track Studio
+
+    func trackDefinition() -> ZRETrackDefinitionModel? {
+        let json = takeString(zre_track_get_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZRETrackDefinitionModel.self, from: data)
+    }
+
+    func setTrackDefinition(_ def: ZRETrackDefinitionModel) -> Bool {
+        guard let data = try? encoder.encode(def),
+              let str = String(data: data, encoding: .utf8) else { return false }
+        return zre_track_set_json(ctx, str)
+    }
+
+    func loadTrackPreset(_ preset: String) -> Bool {
+        zre_track_load_preset(ctx, preset)
+    }
+
+    func validateTrack() -> ZRETrackValidationModel? {
+        let json = takeString(zre_track_validate_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZRETrackValidationModel.self, from: data)
+    }
+
+    func trackDebug() -> ZRETrackDebugModel? {
+        let json = takeString(zre_track_get_debug_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZRETrackDebugModel.self, from: data)
+    }
+
+    // MARK: - World Studio
+
+    func worldSettings() -> ZREWorldModel? {
+        let json = takeString(zre_world_get_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREWorldModel.self, from: data)
+    }
+
+    func setWorldSettings(_ model: ZREWorldModel) -> Bool {
+        guard let data = try? encoder.encode(model),
+              let str = String(data: data, encoding: .utf8) else { return false }
+        return zre_world_set_json(ctx, str)
+    }
+
+    func applyWeather(_ preset: String) -> Bool {
+        zre_world_apply_weather(ctx, preset)
+    }
+
+    func regenerateTerrain() -> Bool {
+        zre_world_regenerate_terrain(ctx)
+    }
+
+    // MARK: - Race & Play Mode
+
+    func raceConfig() -> ZRERaceConfigModel? {
+        let json = takeString(zre_race_get_config_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZRERaceConfigModel.self, from: data)
+    }
+
+    func setRaceConfig(_ cfg: ZRERaceConfigModel) -> Bool {
+        guard let data = try? encoder.encode(cfg),
+              let str = String(data: data, encoding: .utf8) else { return false }
+        return zre_race_set_config_json(ctx, str)
+    }
 
     func startPlay() -> Bool { zre_play_start(ctx) }
     func stopPlay() -> Bool { zre_play_stop(ctx) }
@@ -378,6 +646,62 @@ final class ZREEngineBridge {
         let json = takeString(zre_play_get_telemetry_json(ctx))
         guard let data = json.data(using: .utf8) else { return nil }
         return try? decoder.decode(ZREVehicleTelemetryModel.self, from: data)
+    }
+
+    // MARK: - UI Maker
+
+    func uiScreen() -> ZREUIScreenModel? {
+        let json = takeString(zre_ui_get_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREUIScreenModel.self, from: data)
+    }
+
+    func setUIScreen(_ screen: ZREUIScreenModel) -> Bool {
+        guard let data = try? encoder.encode(screen),
+              let str = String(data: data, encoding: .utf8) else { return false }
+        return zre_ui_set_json(ctx, str)
+    }
+
+    func loadUITemplate(_ templateName: String) -> Bool {
+        zre_ui_load_template(ctx, templateName)
+    }
+
+    // MARK: - ZRE Blocks
+
+    func blockGraph() -> ZREBlockGraphModel? {
+        let json = takeString(zre_blocks_get_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREBlockGraphModel.self, from: data)
+    }
+
+    func setBlockGraph(_ graph: ZREBlockGraphModel) -> Bool {
+        guard let data = try? encoder.encode(graph),
+              let str = String(data: data, encoding: .utf8) else { return false }
+        return zre_blocks_set_json(ctx, str)
+    }
+
+    func loadBlockRecipe(_ recipeName: String) -> Bool {
+        zre_blocks_load_recipe(ctx, recipeName)
+    }
+
+    func validateBlocks() -> ZREBlockValidationModel? {
+        let json = takeString(zre_blocks_validate_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREBlockValidationModel.self, from: data)
+    }
+
+    func blockPseudocode() -> String {
+        takeString(zre_blocks_pseudocode(ctx))
+    }
+
+    func executeBlockEvent(_ eventKind: String, speedKmh: Float = 140) -> String {
+        takeString(zre_blocks_execute_event(ctx, eventKind, speedKmh))
+    }
+
+    func blockTrace() -> ZREBlockTraceResponseModel? {
+        let json = takeString(zre_blocks_get_trace_json(ctx))
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? decoder.decode(ZREBlockTraceResponseModel.self, from: data)
     }
 
     // MARK: - Logs

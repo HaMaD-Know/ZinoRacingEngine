@@ -179,7 +179,7 @@ jobs:
           cat > build-manifest.json <<EOF
           {
             "product": "ZRE - Zino Racing Engine",
-            "version": "0.1.0",
+            "version": "0.2.0",
             "bundleId": "${BUNDLE_ID}",
             "ipaFile": "${IPA_FILE}",
             "signed": ${SIGNED_FLAG},

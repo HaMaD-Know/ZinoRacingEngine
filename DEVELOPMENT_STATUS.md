@@ -1,24 +1,16 @@
 # ZRE Development Status
 
 **Last Updated:** 2026-12-04  
-**Current Version:** 0.1.0 (Phase 0 + Phase 1 Vertical Slice)
+**Current Version:** 0.2.0
 
-## What Actually Works & Is Tested
+## Verified Systems
+- **C++20 Shared Core (`Engine/`)**: Compiled with GCC 16.2.0 (`-Wall -Wextra -Wpedantic`) and Apple Clang; all 6 CTest suites (`TestMathAndPicking`, `TestJsonRoundTrip`, `TestGltfLoader`, `TestTrackAndWorld`, `TestUIAndBlockVM`, `TestProjectSceneRaceAndExport`) pass 100%.
+- **Native iPadOS App (`Apple/ZREApp/`)**:
+  - Metal Renderer: directional PCF shadow map, up to 8 point lights, embedded glTF texture loading, day/night sky, distance fog, road wetness gloss, wireframe & track debug overlays.
+  - 7 Integrated Studios: `Scene`, `Track`, `World`, `Race`, `UI Maker`, `Blocks`, `AI Bridge`.
+  - Audio & Input: real-time `AVAudioEngine` RPM/tire synthesizer + race cues; `GCController` gamepad + hardware keyboard + multi-touch HUD.
+  - Toolbox: `Poly Haven`, `ambientCG` v3, `Kenney`, `Sketchfab` (Keychain token).
+  - Exporter: writes clean `Builds/RuntimeBundle/` excluding editor & MCP.
 
-### C++20 Shared Core (`Engine/`)
-- **Compiled & Tested Locally on Windows (`g++ 16.2.0`, CMake 4.4.4, Ninja):**
-  - `zre_core` static library and `zre_tests` executable build cleanly with `-std=c++20 -Wall -Wextra -Wpedantic`.
-  - `ctest --test-dir build-win --output-on-failure` passes **100%** (`TestMathAndPicking`, `TestJsonRoundTrip`, `TestGltfLoader`, `TestProjectSceneUndoImportAndPlay`).
-- **Implemented Systems:**
-  - `Math.hpp`: TRS matrices, Metal `[0, 1]` NDC projection, matrix inversion, Ray-AABB intersection.
-  - `Json.hpp`: Standalone JSON parser and pretty serializer.
-  - `Mesh.cpp`: Built-in primitives (`cube`, `sphere`, `plane`, `cylinder`, `cone`), `track_pad` (asphalt + red/white curbs + checkered start/finish), and `sample_car` (multi-part GT prototype).
-  - `GltfLoader.cpp`: Binary `.glb` (`0x46546C67` magic validation) and JSON `.gltf` parser with auto-generated flat normals when omitted and corrupt-header rejection.
-  - `Scene.cpp` & `CommandStack.cpp`: Stable entity IDs, parent-child hierarchy with cycle guard, ray-picking, 200-step undo/redo.
-  - `Project.cpp`: `.zreproj` v1 atomic save, rolling scene backup, `Backups/recovery.json` autosave recovery, original-preserving asset import, `Licenses/ATTRIBUTION.json`.
-  - `VehicleRuntime.cpp`: Play-mode scene snapshot/restore, 60 Hz fixed-step bicycle dynamics, speed-sensitive steering, handbrake drift grip reduction, automatic 6-speed telemetry, spring-damped chase camera.
-
-### Native iPadOS App (`Apple/ZREApp/`)
-- **Build Target:** `iOS 17.0+` (`arm64`, Universal iPad/iPhone target with iPad-first landscape workspace).
-- **Compiled & Packaged on GitHub Actions (`macos-26` + Xcode + XcodeGen):** Produces `ZinoRacingEngine-unsigned.ipa` (or signed `.ipa` when Apple signing secrets are provided).
-- **Interactive Hardware Verification Status:** Built and validated in CI (`arm64` Mach-O binary + compiled `default.metallib`). Interactive touch/Apple Pencil/M2 GPU execution on a physical iPad Pro M2 has **not yet been run** by the developer because this session is on Windows without a locally tethered iPad.
+## Not Yet Run on Physical Hardware
+- Interactive touch/Apple Pencil, `AVAudioEngine` live playback, `NWListener` local Wi-Fi MCP pairing, and Metal M2 frame pacing have been compiled and CI-validated into an `arm64` `.ipa` with `default.metallib`, but not yet executed interactively on a physical iPad Pro M2.

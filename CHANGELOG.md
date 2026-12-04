@@ -1,11 +1,18 @@
 # Changelog
 
+## [0.2.0] - 2026-12-04
+### Added
+- **Track Studio (`Engine/Core/Track.*`, `TrackStudioView.swift`)**: Catmull-Rom spline road generator, banking, widths, surface types, curbs, barriers, 5 presets, track validator, and 3D racing-line/checkpoint overlay.
+- **World & Environment Studio (`Engine/Core/World.*`, `WorldStudioView.swift`)**: Time-of-day solar model, 6 weather presets, fog/wetness controls, and track-clearing procedural terrain heightmap.
+- **Race Manager & AI Drivers (`Engine/Core/RaceManager.*`, `RaceStudioView.swift`)**: Countdown/Running/Finished states, sequential checkpoints & lap timing, up to 3 AI drivers running on shared physics, standings leaderboard, and drift score.
+- **Metal Renderer Upgrades (`Shaders.metal`, `ZREMetalRenderer.swift`)**: Directional shadow map pass (3x3 PCF), 8 point lights, embedded glTF baseColor texture loading, dynamic sky/fog/wetness, wireframe mode, and 5 play camera modes.
+- **UI Maker (`Engine/Core/UIScreen.*`, `UIMakerView.swift`, `PlayModeHUDView.swift`)**: Interactive HUD canvas with device frames, safe area overlay, drag-and-drop widgets, templates, and live Play Mode HUD + track minimap.
+- **ZRE Blocks (`Engine/Core/BlockVM.*`, `BlocksStudioView.swift`)**: Visual node/connection graph editor, recipes, validator, pseudocode preview, and sandboxed C++20 interpreter with 256-step infinite-loop guard.
+- **Audio & Input (`ZREAudioEngine.swift`, `ZREInputManager.swift`)**: Real-time `AVAudioEngine` RPM/slip synth + cues, `GCController` gamepad & hardware keyboard controls.
+- **Expanded Toolbox (`ToolboxService.swift`)**: Added `ambientCG` API v3 search, `Kenney` catalog links, and `Sketchfab` Keychain OAuth token support.
+- **ZRE AI Bridge (`ZREMCPServer.swift`, `MCPBridgeView.swift`)**: Native `NWListener` Streamable HTTP MCP server (`2026-07-28` / `2025-03-26`), Keychain bearer token, read-only default permissions, audit log, confirmation modal, and self-test.
+- **Standalone Runtime Exporter (`Engine/Core/Exporter.*`)**: Exports clean `Builds/RuntimeBundle/` excluding editor & MCP, with checksums and `Licenses/ATTRIBUTION.json`.
+
 ## [0.1.0] - 2026-12-04
 ### Added
-- Replaced previous prototype repository with native **ZRE (Zino Racing Engine)** Phase 0–1 architecture.
-- Added C++20 shared engine core (`Engine/Core/`): Math, JSON DOM, Logger, Procedural Meshes, glTF 2.0 / GLB Loader, ECS Scene, Undo/Redo CommandStack, `.zreproj` ProjectManager with atomic save and crash recovery, and 60 Hz VehicleRuntime.
-- Added C99 ABI (`Engine/CAPI/zre_c_api.h`) bridging C++20 core to Swift.
-- Added automated CTest suite (`Engine/Tests/test_main.cpp`).
-- Added native iPadOS SwiftUI + UIKit + Metal editor (`Apple/ZREApp/`) with Home Project Manager, Metal PBR/Grid/Gizmo viewport, Hierarchy, Inspector, Asset Browser (`My Files` + live `Poly Haven` CC0 models), Console, Profiler, Build Center, and Play Mode multi-touch driving HUD.
-- Added XcodeGen specification (`Apple/project.yml`) and GitHub Actions macOS `.ipa` workflow (`.github/workflows/zre-ios-ipa.yml`).
-- Added full project documentation suite (12 required documents).
+- Initial Phase 0–1 native iPadOS Metal + C++20 vertical slice, `.zreproj` persistence, glTF/GLB loader, custom ZRE logo, and macOS `.ipa` CI pipeline.

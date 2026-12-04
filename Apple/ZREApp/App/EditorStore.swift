@@ -2,11 +2,38 @@ import Foundation
 import SwiftUI
 import simd
 
+enum ZREStudioTab: String, CaseIterable, Identifiable {
+    case scene = "Scene"
+    case track = "Track"
+    case world = "World"
+    case race = "Race"
+    case uiMaker = "UI Maker"
+    case blocks = "Blocks"
+    case aiBridge = "AI Bridge"
+
+    var id: String { rawValue }
+    var icon: String {
+        switch self {
+        case .scene: return "cube.transparent.fill"
+        case .track: return "road.lanes"
+        case .world: return "sun.horizon.fill"
+        case .race: return "flag.checkered"
+        case .uiMaker: return "rectangle.3.group.fill"
+        case .blocks: return "square.grid.3x3.topleft.filled"
+        case .aiBridge: return "network"
+        }
+    }
+}
+
 @MainActor
 final class EditorStore: ObservableObject {
     let bridge = ZREEngineBridge()
+    let audio = ZREAudioEngine()
+    let inputManager = ZREInputManager()
+    let mcpServer = ZREMCPServer()
     weak var renderer: ZREMetalRenderer?
 
+    @Published var activeStudio: ZREStudioTab = .scene
     @Published var currentProject: ZREProjectInfoModel?
     @Published var recentProjects: [ZREProjectSummary] = []
 
@@ -14,6 +41,19 @@ final class EditorStore: ObservableObject {
     @Published var selectedEntityId: UInt64?
     @Published var assets: [ZREAssetModel] = []
     @Published var logs: [ZRELogEntryModel] = []
+
+    // Studios state
+    @Published var trackDef: ZRETrackDefinitionModel?
+    @Published var trackValidation: ZRETrackValidationModel?
+    @Published var trackDebug: ZRETrackDebugModel?
+    @Published var worldSettings: ZREWorldModel?
+    @Published var raceConfig: ZRERaceConfigModel?
+    @Published var uiScreen: ZREUIScreenModel?
+    @Published var blockGraph: ZREBlockGraphModel?
+    @Published var blockValidation: ZREBlockValidationModel?
+    @Published var blockTrace: ZREBlockTraceResponseModel?
+    @Published var blockPseudocode: String = ""
+    @Published var lastExportReport: ZREExportReportModel?
 
     @Published var isDirty: Bool = false
     @Published var canUndo: Bool = false
@@ -26,9 +66,16 @@ final class EditorStore: ObservableObject {
     @Published var showGrid: Bool = true {
         didSet { renderer?.showGrid = showGrid }
     }
+    @Published var showWireframe: Bool = false {
+        didSet { renderer?.showWireframe = showWireframe }
+    }
+    @Published var showTrackDebug: Bool = true {
+        didSet { renderer?.showTrackDebug = showTrackDebug }
+    }
     @Published var cameraPreset: ZRECameraPreset = .perspective {
         didSet { renderer?.applyPreset(cameraPreset) }
     }
+    @Published var playCameraMode: ZREPlayCameraMode = .chase
     @Published var graphicsPreset: String = "Cinematic"
 
     // Layout toggles
@@ -36,7 +83,7 @@ final class EditorStore: ObservableObject {
     @Published var showInspector: Bool = true
     @Published var showBottomDrawer: Bool = true
     @Published var fullScreenViewport: Bool = false
-    @Published var activeDrawerTab: Int = 0 // 0=Assets, 1=Console, 2=Profiler, 3=Build
+    @Published var activeDrawerTab: Int = 0
 
     // Play mode & driving
     @Published var isPlaying: Bool = false
@@ -46,11 +93,11 @@ final class EditorStore: ObservableObject {
     @Published var brakeInput: Float = 0
     @Published var steerInput: Float = 0
     @Published var handbrakeInput: Bool = false
+    @Published var keyThrottle: Float = 0
+    @Published var keyBrake: Float = 0
+    @Published var keySteer: Float = 0
 
-    // Profiler
     @Published var profiler = ZREProfilerStats()
-
-    // Modals / Status
     @Published var statusToast: String?
     @Published var showImportPicker: Bool = false
     @Published var pendingRecoveryPath: String?
@@ -58,6 +105,7 @@ final class EditorStore: ObservableObject {
     private var autosaveTimer: Timer?
 
     init() {
+        mcpServer.store = self
         refreshRecentProjects()
     }
 
@@ -113,7 +161,10 @@ final class EditorStore: ObservableObject {
     private func onProjectOpened() {
         currentProject = bridge.projectInfo()
         graphicsPreset = currentProject?.graphicsPreset ?? "Cinematic"
+        renderer?.updateShadowQualityForPreset(graphicsPreset)
         selectedEntityId = nil
+        activeStudio = .scene
+        lastExportReport = nil
         renderer?.invalidateMeshCache()
         refreshAll()
         refreshRecentProjects()
@@ -122,6 +173,7 @@ final class EditorStore: ObservableObject {
 
     func closeProjectToHome() {
         if isPlaying { stopPlay() }
+        if mcpServer.isRunning { mcpServer.stop() }
         if isDirty { _ = bridge.saveProject() }
         autosaveTimer?.invalidate()
         autosaveTimer = nil
@@ -157,9 +209,23 @@ final class EditorStore: ObservableObject {
 
     func refreshAll() {
         refreshSceneState()
+        refreshStudios()
         assets = bridge.assets()
         refreshLogs()
         currentProject = bridge.projectInfo()
+    }
+
+    func refreshStudios() {
+        trackDef = bridge.trackDefinition()
+        trackValidation = bridge.validateTrack()
+        trackDebug = bridge.trackDebug()
+        worldSettings = bridge.worldSettings()
+        raceConfig = bridge.raceConfig()
+        uiScreen = bridge.uiScreen()
+        blockGraph = bridge.blockGraph()
+        blockValidation = bridge.validateBlocks()
+        blockPseudocode = bridge.blockPseudocode()
+        blockTrace = bridge.blockTrace()
     }
 
     func refreshSceneState(updateSelection: Bool = true) {
@@ -207,21 +273,105 @@ final class EditorStore: ObservableObject {
     }
 
     func undo() {
-        if bridge.undo() {
-            refreshAll()
-        }
+        if bridge.undo() { refreshAll() }
     }
 
     func redo() {
-        if bridge.redo() {
-            refreshAll()
-        }
+        if bridge.redo() { refreshAll() }
     }
 
     func setGraphicsPreset(_ preset: String) {
         graphicsPreset = preset
         bridge.setGraphicsPreset(preset)
+        renderer?.updateShadowQualityForPreset(preset)
         refreshAll()
+    }
+
+    // MARK: - Studio Mutators
+
+    func loadTrackPreset(_ preset: String) {
+        if bridge.loadTrackPreset(preset) {
+            renderer?.invalidateMesh(key: "track:active")
+            renderer?.invalidateMesh(key: "world:terrain")
+            refreshAll()
+            showToast("Loaded track '\(preset)'")
+        }
+    }
+
+    func commitTrackDefinition(_ def: ZRETrackDefinitionModel) {
+        if bridge.setTrackDefinition(def) {
+            renderer?.invalidateMesh(key: "track:active")
+            renderer?.invalidateMesh(key: "world:terrain")
+            refreshAll()
+        }
+    }
+
+    func applyWeather(_ preset: String) {
+        if bridge.applyWeather(preset) {
+            refreshAll()
+        }
+    }
+
+    func commitWorldSettings(_ world: ZREWorldModel) {
+        if bridge.setWorldSettings(world) {
+            renderer?.invalidateMesh(key: "world:terrain")
+            refreshAll()
+        }
+    }
+
+    func regenerateTerrain() {
+        if bridge.regenerateTerrain() {
+            renderer?.invalidateMesh(key: "world:terrain")
+            refreshAll()
+        }
+    }
+
+    func commitRaceConfig(_ cfg: ZRERaceConfigModel) {
+        if bridge.setRaceConfig(cfg) {
+            refreshAll()
+        }
+    }
+
+    func loadUITemplate(_ tmpl: String) {
+        if bridge.loadUITemplate(tmpl) {
+            refreshStudios()
+            refreshLogs()
+        }
+    }
+
+    func commitUIScreen(_ screen: ZREUIScreenModel) {
+        if bridge.setUIScreen(screen) {
+            refreshStudios()
+            isDirty = bridge.isDirty
+        }
+    }
+
+    func loadBlockRecipe(_ recipe: String) {
+        if bridge.loadBlockRecipe(recipe) {
+            refreshStudios()
+            refreshLogs()
+        }
+    }
+
+    func commitBlockGraph(_ graph: ZREBlockGraphModel) {
+        if bridge.setBlockGraph(graph) {
+            refreshStudios()
+            isDirty = bridge.isDirty
+        }
+    }
+
+    func testBlockEvent(_ eventKind: String) {
+        _ = bridge.executeBlockEvent(eventKind, speedKmh: 150)
+        refreshStudios()
+        showToast("Executed \(eventKind)")
+    }
+
+    func runRuntimeBundleExport() {
+        lastExportReport = bridge.exportRuntimeBundle()
+        refreshLogs()
+        if let rep = lastExportReport, rep.success {
+            showToast("Exported \(rep.fileCount) runtime files")
+        }
     }
 
     // MARK: - Asset Import
@@ -245,15 +395,14 @@ final class EditorStore: ObservableObject {
 
     func startPlay() {
         guard !isPlaying else { return }
+        activeStudio = .scene
         if bridge.startPlay() {
             isPlaying = true
             isPaused = false
-            throttleInput = 0
-            brakeInput = 0
-            steerInput = 0
-            handbrakeInput = false
+            throttleInput = 0; brakeInput = 0; steerInput = 0; handbrakeInput = false
+            audio.start()
             telemetry = bridge.playTelemetry()
-            refreshLogs()
+            refreshAll()
         }
     }
 
@@ -263,6 +412,7 @@ final class EditorStore: ObservableObject {
         isPlaying = false
         isPaused = false
         telemetry = nil
+        audio.stopEngineSound()
         refreshAll()
     }
 
@@ -270,6 +420,7 @@ final class EditorStore: ObservableObject {
         guard isPlaying else { return }
         isPaused.toggle()
         bridge.setPaused(isPaused)
+        audio.setEnginePaused(isPaused)
     }
 
     func resetPlayVehicle() {
@@ -277,11 +428,44 @@ final class EditorStore: ObservableObject {
         telemetry = bridge.playTelemetry()
     }
 
+    func cyclePlayCamera() {
+        let all = ZREPlayCameraMode.allCases
+        if let idx = all.firstIndex(of: playCameraMode) {
+            playCameraMode = all[(idx + 1) % all.count]
+        }
+    }
+
     func stepPlaySimulation(deltaSec: Float) {
-        bridge.setPlayInput(throttle: throttleInput, brake: brakeInput, steer: steerInput, handbrake: handbrakeInput)
+        inputManager.pollController()
+        let effThrottle = max(throttleInput, max(keyThrottle, inputManager.gamepadThrottle))
+        let effBrake = max(brakeInput, max(keyBrake, inputManager.gamepadBrake))
+        let effSteer: Float
+        if abs(steerInput) > 0.01 { effSteer = steerInput }
+        else if abs(keySteer) > 0.01 { effSteer = keySteer }
+        else { effSteer = inputManager.gamepadSteer }
+        let effHandbrake = handbrakeInput || inputManager.gamepadHandbrake
+
+        bridge.setPlayInput(throttle: effThrottle, brake: effBrake, steer: effSteer, handbrake: effHandbrake)
         bridge.stepPlay(deltaSec: deltaSec)
         let tel = bridge.playTelemetry()
         let updatedEntities = bridge.sceneTree()
+
+        if let tel {
+            if isPaused || tel.raceState == "Countdown" {
+                audio.updateVehicle(rpm: 950 + effThrottle * 2200, throttle: effThrottle, slipRatio: 0)
+            } else {
+                audio.updateVehicle(rpm: tel.rpm, throttle: effThrottle, slipRatio: tel.slipRatio)
+            }
+            for cue in tel.audioCues {
+                audio.playCue(cue)
+            }
+            if let firstToast = tel.toasts.first {
+                showToast(firstToast)
+            }
+            // Refresh world lighting if a BlockVM rule changed weather/time
+            worldSettings = bridge.worldSettings()
+        }
+
         Task { @MainActor [weak self] in
             self?.telemetry = tel
             self?.entities = updatedEntities

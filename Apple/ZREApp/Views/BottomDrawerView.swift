@@ -4,13 +4,14 @@ import UIKit
 struct BottomDrawerView: View {
     @ObservedObject var store: EditorStore
     @StateObject private var toolbox = ToolboxService()
-    @State private var assetMode: Int = 0 // 0=Project Assets, 1=Toolbox
+    @State private var assetMode: Int = 0
     @State private var logFilter: String = "all"
     @State private var logSearch: String = ""
+    @State private var sketchfabTokenDraft: String = ""
+    @State private var remoteWorkerURL: String = ""
 
     var body: some View {
         VStack(spacing: 0) {
-            // Drawer Tab Header
             HStack(spacing: 8) {
                 drawerTabButton("Assets (\(store.assets.count))", icon: "shippingbox.fill", index: 0)
                 drawerTabButton("Console (\(store.logs.count))", icon: "terminal.fill", index: 1)
@@ -184,10 +185,10 @@ struct BottomDrawerView: View {
                 }
                 .pickerStyle(.menu)
 
-                TextField("Search models (e.g. barrier, tire, crate)...", text: $toolbox.query)
+                TextField("Search models / materials...", text: $toolbox.query)
                     .textFieldStyle(.roundedBorder)
                     .font(.caption)
-                    .frame(maxWidth: 280)
+                    .frame(maxWidth: 230)
                     .onSubmit {
                         Task { await toolbox.search() }
                     }
@@ -207,6 +208,24 @@ struct BottomDrawerView: View {
                 .background(ZRETheme.accentRed)
                 .foregroundColor(.white)
                 .cornerRadius(7)
+
+                if toolbox.selectedProvider == .sketchfab {
+                    if toolbox.sketchfabConnected {
+                        Button("Disconnect Keychain") { toolbox.clearSketchfabToken() }
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(ZRETheme.accentRed)
+                    } else {
+                        SecureField("Sketchfab API/OAuth Token", text: $sketchfabTokenDraft)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption2)
+                            .frame(width: 170)
+                        Button("Save") {
+                            toolbox.saveSketchfabToken(sketchfabTokenDraft)
+                            sketchfabTokenDraft = ""
+                        }
+                        .font(.caption2.weight(.semibold))
+                    }
+                }
 
                 Text(toolbox.statusMessage)
                     .font(.caption2)
@@ -229,7 +248,7 @@ struct BottomDrawerView: View {
                                         ZRETheme.bgDark
                                     }
                                 }
-                                .frame(width: 54, height: 54)
+                                .frame(width: 50, height: 50)
                                 .cornerRadius(7)
 
                                 VStack(alignment: .leading, spacing: 2) {
@@ -246,28 +265,38 @@ struct BottomDrawerView: View {
                                 }
                             }
 
-                            Button {
-                                guard let rootDir = store.currentProject?.rootDir else { return }
-                                Task {
-                                    let res = await toolbox.downloadAndImportPolyHavenModel(item, bridge: store.bridge, projectDir: rootDir)
-                                    if res.success {
-                                        store.renderer?.invalidateMeshCache()
-                                        store.refreshAll()
-                                        store.showToast("Downloaded '\(item.title)'")
-                                    } else {
-                                        store.showToast(res.error ?? "Download failed")
+                            if item.provider == "Poly Haven" {
+                                Button {
+                                    guard let rootDir = store.currentProject?.rootDir else { return }
+                                    Task {
+                                        let res = await toolbox.downloadAndImportPolyHavenModel(item, bridge: store.bridge, projectDir: rootDir)
+                                        if res.success {
+                                            store.renderer?.invalidateMeshCache()
+                                            store.refreshAll()
+                                            store.showToast("Downloaded '\(item.title)'")
+                                        } else {
+                                            store.showToast(res.error ?? "Download failed")
+                                        }
                                     }
+                                } label: {
+                                    Text(toolbox.downloadingAssetId == item.id ? "Downloading..." : "Download & Import")
+                                        .font(.caption2.weight(.semibold))
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 5)
+                                        .background(ZRETheme.accentCyan.opacity(0.24))
+                                        .foregroundColor(ZRETheme.accentCyan)
+                                        .cornerRadius(6)
                                 }
-                            } label: {
-                                Text(toolbox.downloadingAssetId == item.id ? "Downloading..." : "Download & Import")
+                                .disabled(toolbox.downloadingAssetId != nil)
+                            } else if let url = URL(string: item.sourceUrl) {
+                                Link("Open Official Page", destination: url)
                                     .font(.caption2.weight(.semibold))
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 5)
-                                    .background(ZRETheme.accentCyan.opacity(0.24))
-                                    .foregroundColor(ZRETheme.accentCyan)
+                                    .background(ZRETheme.accentAmber.opacity(0.22))
+                                    .foregroundColor(ZRETheme.accentAmber)
                                     .cornerRadius(6)
                             }
-                            .disabled(toolbox.downloadingAssetId != nil)
                         }
                         .padding(8)
                         .frame(width: 215)
@@ -368,8 +397,8 @@ struct BottomDrawerView: View {
             switch ProcessInfo.processInfo.thermalState {
             case .nominal: return "Nominal"
             case .fair: return "Fair"
-            case .serious: return "Serious (Consider Lowering Preset)"
-            case .critical: return "Critical (Throttling Likely)"
+            case .serious: return "Serious (Lower Preset Advised)"
+            case .critical: return "Critical (Throttling)"
             @unknown default: return "Unknown"
             }
         }()
@@ -409,18 +438,48 @@ struct BottomDrawerView: View {
     private var buildCenterTab: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Text("ZRE Build Center — Honest Worker & Toolchain Status")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(ZRETheme.textPrimary)
-                Text("Exported games use the separate ZRE shared C++20 runtime (without editor panels). Platform compilation requires the matching SDK worker:")
-                    .font(.caption)
-                    .foregroundColor(ZRETheme.textSecondary)
+                HStack(spacing: 12) {
+                    Button {
+                        store.runRuntimeBundleExport()
+                    } label: {
+                        Label("Validate & Export Standalone Runtime Bundle", systemImage: "shippingbox.and.arrow.backward.fill")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(ZRETheme.accentRed)
+                            .foregroundColor(.white)
+                            .cornerRadius(8)
+                    }
+
+                    TextField("Optional Remote Build Worker URL (https://...)", text: $remoteWorkerURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                        .frame(maxWidth: 320)
+                }
+
+                if let rep = store.lastExportReport {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(rep.success
+                             ? "RuntimeBundle Exported: \(rep.fileCount) files • Checksum: \(rep.manifestChecksum) • Editor & MCP Excluded"
+                             : "Export Error: \(rep.error)")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(rep.success ? ZRETheme.accentGreen : ZRETheme.accentRed)
+                        if rep.success {
+                            Text("Path: \(rep.outputDir)")
+                                .font(.caption2.monospaced())
+                                .foregroundColor(ZRETheme.textSecondary)
+                        }
+                    }
+                    .padding(8)
+                    .background(ZRETheme.surfaceElevated)
+                    .cornerRadius(8)
+                }
 
                 HStack(spacing: 12) {
-                    targetCard("iPadOS / iOS (.ipa)", status: "Requires macOS + Xcode Worker", detail: "Use GitHub Actions macOS workflow or self-hosted Mac worker. Unsigned or signed with Apple Developer secrets.", color: ZRETheme.accentCyan)
-                    targetCard("Android (.apk / .aab)", status: "Phase 14-15 Planned", detail: "Requires Vulkan backend + Android SDK/NDK Gradle worker.", color: ZRETheme.accentAmber)
-                    targetCard("Windows (.exe)", status: "Phase 14-15 Planned", detail: "Requires D3D12/Vulkan runtime backend + Windows build worker.", color: ZRETheme.accentAmber)
-                    targetCard("Web (WASM + WebGPU)", status: "Phase 14-15 Planned", detail: "Requires Emscripten/WASM + WebGPU renderer backend.", color: ZRETheme.accentAmber)
+                    targetCard("iPadOS / iOS (.ipa)", status: "macOS + Xcode CI Verified", detail: "Editor & runtime build via .github/workflows/zre-ios-ipa.yml or remote macOS worker.", color: ZRETheme.accentGreen)
+                    targetCard("Android (.apk / .aab)", status: "Requires Android NDK Worker", detail: "RuntimeBundle ready; Vulkan backend + Gradle worker required for binary.", color: ZRETheme.accentAmber)
+                    targetCard("Windows (.exe)", status: "Requires Windows Worker", detail: "C++20 core builds natively on Windows; D3D12/Vulkan game shell pending.", color: ZRETheme.accentAmber)
+                    targetCard("Web (WASM + WebGPU)", status: "Requires Emscripten Worker", detail: "RuntimeBundle ready; WebGPU renderer backend pending.", color: ZRETheme.accentAmber)
                 }
             }
             .padding(12)
@@ -428,7 +487,7 @@ struct BottomDrawerView: View {
     }
 
     private func targetCard(_ title: String, status: String, detail: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption.weight(.bold)).foregroundColor(ZRETheme.textPrimary)
             Text(status).font(.caption2.weight(.semibold)).foregroundColor(color)
             Text(detail).font(.caption2).foregroundColor(ZRETheme.textSecondary).fixedSize(horizontal: false, vertical: true)

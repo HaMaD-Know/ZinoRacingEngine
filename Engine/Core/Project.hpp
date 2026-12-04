@@ -1,8 +1,13 @@
 #pragma once
 
+#include "Core/BlockVM.hpp"
 #include "Core/Logger.hpp"
 #include "Core/Mesh.hpp"
+#include "Core/RaceManager.hpp"
 #include "Core/Scene.hpp"
+#include "Core/Track.hpp"
+#include "Core/UIScreen.hpp"
+#include "Core/World.hpp"
 
 #include <cstdint>
 #include <string>
@@ -29,13 +34,22 @@ struct AssetRecord {
 
 struct ProjectInfo {
     int schemaVersion = 1;
-    std::string engineVersion = "0.1.0";
+    std::string engineVersion = "0.2.0";
     std::string projectGuid;
     std::string name = "UntitledRacingGame";
     std::string templateName = "Test Track";
     std::string graphicsPreset = "Cinematic";
     std::string activeScene = "Scenes/MainScene.json";
     std::string rootDir;
+};
+
+struct ProjectStudios {
+    TrackDefinition track;
+    EnvironmentSettings environment;
+    TerrainConfig terrain;
+    RaceConfig raceConfig;
+    UIScreen uiScreen;
+    BlockGraph blockGraph;
 };
 
 class ProjectManager {
@@ -55,6 +69,8 @@ public:
                      std::string& outErr);
 
     bool SaveProject(const Scene& scene, Logger& logger, std::string& outErr);
+    bool SaveStudios(const ProjectStudios& studios, Logger& logger, std::string& outErr);
+    void LoadOrInitStudios(const std::string& templateName, ProjectStudios& studios, MeshLibrary& meshes, Logger& logger);
     bool WriteAutosaveRecovery(const Scene& scene, Logger& logger);
     bool HasRecovery(const std::string& projectDir) const;
     bool RecoverProject(Scene& scene, Logger& logger, std::string& outErr);

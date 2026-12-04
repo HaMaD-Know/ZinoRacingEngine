@@ -11,6 +11,12 @@ add_library(zre_core STATIC
     Engine/Core/GltfLoader.cpp
     Engine/Core/Scene.cpp
     Engine/Core/CommandStack.cpp
+    Engine/Core/Track.cpp
+    Engine/Core/World.cpp
+    Engine/Core/UIScreen.cpp
+    Engine/Core/BlockVM.cpp
+    Engine/Core/RaceManager.cpp
+    Engine/Core/Exporter.cpp
     Engine/Core/Project.cpp
     Engine/Core/VehicleRuntime.cpp
     Engine/CAPI/zre_c_api.cpp

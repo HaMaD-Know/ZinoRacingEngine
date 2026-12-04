@@ -1,20 +1,14 @@
 # Asset Licenses and Online Providers
 
 ## 1. Provenance & Attribution Manifest
-Every `.zreproj` package maintains `Licenses/ATTRIBUTION.json` recording for each imported asset:
-- `assetGuid`
-- `name`
-- `provider`
-- `sourceUrl`
-- `license`
-- `attribution`
+Every `.zreproj` package maintains `Licenses/ATTRIBUTION.json`, and every exported `Builds/RuntimeBundle/Licenses/ATTRIBUTION.json` preserves asset attribution (`assetGuid`, `name`, `provider`, `sourceUrl`, `license`, `attribution`).
 
-## 2. Integrated & Planned Toolbox Providers
+## 2. Integrated Toolbox Providers (v0.2.0)
 
-| Provider | Status in v0.1.0 | License / Terms | Notes |
+| Provider | Status in v0.2.0 | License / Terms | Notes |
 | --- | --- | --- | --- |
-| **My Files (iPadOS)** | **Implemented** | User-owned / user-supplied | Supports `.glb` & `.gltf` via `UIDocumentPickerViewController`. Originals preserved in `Assets/Originals/`. |
-| **Poly Haven** | **Implemented** | CC0 1.0 | Uses official `https://api.polyhaven.com/assets?t=models` & `/files/<id>` with custom `User-Agent` and visible `"Powered by Poly Haven"` credit. |
-| **ambientCG** | **Adapter Stub (Phase 3)** | CC0 1.0 (API v3) | Marked honestly in UI as scheduled for Phase 3 (Materials/HDRIs). |
-| **Kenney** | **Adapter Stub (Phase 3)** | CC0 | Marked honestly in UI; users can download Kenney `.glb` packs and import via `My Files` today. |
-| **Sketchfab** | **Adapter Stub (Phase 3)** | Creative Commons (per-model) | Requires official OAuth 2.0 + Download API user authorization; never bypasses creator permissions. |
+| **My Files (iPadOS)** | **Implemented** | User-owned | Imports `.glb` & `.gltf` via `UIDocumentPickerViewController` with embedded baseColor texture decoding. Originals preserved in `Assets/Originals/`. |
+| **Poly Haven** | **Implemented** | CC0 1.0 | Live `https://api.polyhaven.com/assets?t=models` & `/files/<id>` with custom `User-Agent` and `"Powered by Poly Haven"` credit. |
+| **ambientCG (v3)** | **Implemented** | CC0 1.0 | Live `https://ambientCG.com/api/v3/assets` search & preview with graceful timeout/offline error messages. |
+| **Kenney** | **Implemented (Official Links)** | CC0 1.0 | Direct links to official CC0 packs (`kenney.nl/assets/*`) for download & import via `My Files`. |
+| **Sketchfab** | **Implemented (Keychain Auth)** | Creative Commons (per-model) | Stores user API/OAuth token in iPadOS Keychain (`Security.framework`) with instant Disconnect/Clear; searches downloadable models respecting creator licenses. |

@@ -18,6 +18,15 @@ enum ZRECameraPreset: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum ZREPlayCameraMode: String, CaseIterable, Identifiable {
+    case chase = "Chase"
+    case closeChase = "Close Chase"
+    case hood = "Hood"
+    case bumper = "Bumper"
+    case trackside = "Trackside"
+    var id: String { rawValue }
+}
+
 enum ZREAxis: Int {
     case none = 0
     case x = 1
@@ -38,6 +47,7 @@ private struct GPUMesh {
     let vertexBuffer: MTLBuffer
     let indexBuffer: MTLBuffer
     let indexCount: Int
+    let albedoTexture: MTLTexture?
 }
 
 private struct GizmoVertex {
@@ -49,6 +59,7 @@ private struct GizmoVertex {
 final class ZREMetalRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
     private let commandQueue: MTLCommandQueue
+    private var shadowPipeline: MTLRenderPipelineState!
     private var skyPipeline: MTLRenderPipelineState!
     private var pbrPipeline: MTLRenderPipelineState!
     private var gridPipeline: MTLRenderPipelineState!
@@ -57,19 +68,28 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
     private var depthNoWrite: MTLDepthStencilState!
     private var depthAlwaysNoWrite: MTLDepthStencilState!
 
+    private var shadowMap: MTLTexture!
+    private var currentShadowSize: Int = 2048
+    private var fallbackWhiteTexture: MTLTexture!
+    private var shadowSampler: MTLSamplerState!
+    private var textureSampler: MTLSamplerState!
+    private let textureLoader: MTKTextureLoader
+
     let effectiveSampleCount: Int
     private var meshCache: [String: GPUMesh] = [:]
 
     weak var store: EditorStore?
 
     // Camera state (right-handed Y-up)
-    var cameraTarget = SIMD3<Float>(0, 0.8, 0)
-    var cameraYaw: Float = 0.62
-    var cameraPitch: Float = 0.34
-    var cameraDistance: Float = 13.5
+    var cameraTarget = SIMD3<Float>(0, 1.0, -48.0)
+    var cameraYaw: Float = 0.72
+    var cameraPitch: Float = 0.36
+    var cameraDistance: Float = 22.0
     var cameraPreset: ZRECameraPreset = .perspective
     var isOrthographic: Bool = false
     var showGrid: Bool = true
+    var showWireframe: Bool = false
+    var showTrackDebug: Bool = true
     var viewportSize = CGSize(width: 800, height: 600)
 
     // Gizmo drag state
@@ -92,6 +112,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         self.commandQueue = queue
         self.store = store
         self.effectiveSampleCount = dev.supportsTextureSampleCount(4) ? 4 : 1
+        self.textureLoader = MTKTextureLoader(device: dev)
 
         super.init()
 
@@ -102,7 +123,53 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         mtkView.clearColor = MTLClearColor(red: 0.06, green: 0.07, blue: 0.09, alpha: 1.0)
         mtkView.preferredFramesPerSecond = 60
 
+        createResources()
         buildPipelines(view: mtkView)
+    }
+
+    private func createResources() {
+        createShadowTexture(size: 2048)
+
+        let whiteDesc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false)
+        whiteDesc.usage = [.shaderRead]
+        fallbackWhiteTexture = device.makeTexture(descriptor: whiteDesc)
+        var whitePixel: [UInt8] = [255, 255, 255, 255]
+        fallbackWhiteTexture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &whitePixel, bytesPerRow: 4)
+
+        let sDesc = MTLSamplerDescriptor()
+        sDesc.minFilter = .nearest
+        sDesc.magFilter = .nearest
+        sDesc.sAddressMode = .clampToEdge
+        sDesc.tAddressMode = .clampToEdge
+        shadowSampler = device.makeSamplerState(descriptor: sDesc)
+
+        let tDesc = MTLSamplerDescriptor()
+        tDesc.minFilter = .linear
+        tDesc.magFilter = .linear
+        tDesc.mipFilter = .linear
+        tDesc.sAddressMode = .repeat
+        tDesc.tAddressMode = .repeat
+        textureSampler = device.makeSamplerState(descriptor: tDesc)
+    }
+
+    private func createShadowTexture(size: Int) {
+        currentShadowSize = size
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float, width: size, height: size, mipmapped: false)
+        desc.usage = [.renderTarget, .shaderRead]
+        desc.storageMode = .private
+        shadowMap = device.makeTexture(descriptor: desc)
+    }
+
+    func updateShadowQualityForPreset(_ preset: String) {
+        let targetSize: Int
+        switch preset {
+        case "Cinematic": targetSize = 2048
+        case "High", "Balanced": targetSize = 1024
+        default: targetSize = 512
+        }
+        if targetSize != currentShadowSize {
+            createShadowTexture(size: targetSize)
+        }
     }
 
     private func buildPipelines(view: MTKView) {
@@ -110,7 +177,6 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             fatalError("Failed to load default Metal shader library")
         }
 
-        // Depth states
         let dsLess = MTLDepthStencilDescriptor()
         dsLess.depthCompareFunction = .lessEqual
         dsLess.isDepthWriteEnabled = true
@@ -126,6 +192,21 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         dsAlways.isDepthWriteEnabled = false
         depthAlwaysNoWrite = device.makeDepthStencilState(descriptor: dsAlways)
 
+        // Vertex Descriptor matching ZREVertex (48 bytes)
+        let vDesc = MTLVertexDescriptor()
+        vDesc.attributes[0].format = .float3; vDesc.attributes[0].offset = 0;  vDesc.attributes[0].bufferIndex = 0
+        vDesc.attributes[1].format = .float3; vDesc.attributes[1].offset = 12; vDesc.attributes[1].bufferIndex = 0
+        vDesc.attributes[2].format = .float2; vDesc.attributes[2].offset = 24; vDesc.attributes[2].bufferIndex = 0
+        vDesc.attributes[3].format = .float4; vDesc.attributes[3].offset = 32; vDesc.attributes[3].bufferIndex = 0
+        vDesc.layouts[0].stride = MemoryLayout<ZREVertex>.stride
+
+        // Shadow Depth Pipeline (no color attachment)
+        let shDesc = MTLRenderPipelineDescriptor()
+        shDesc.vertexFunction = library.makeFunction(name: "shadowVertex")
+        shDesc.vertexDescriptor = vDesc
+        shDesc.depthAttachmentPixelFormat = .depth32Float
+        shadowPipeline = try! device.makeRenderPipelineState(descriptor: shDesc)
+
         // Sky
         let skyDesc = MTLRenderPipelineDescriptor()
         skyDesc.vertexFunction = library.makeFunction(name: "skyVertex")
@@ -135,14 +216,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         skyDesc.rasterSampleCount = effectiveSampleCount
         skyPipeline = try! device.makeRenderPipelineState(descriptor: skyDesc)
 
-        // PBR Vertex Descriptor matching ZREVertex (48 bytes)
-        let vDesc = MTLVertexDescriptor()
-        vDesc.attributes[0].format = .float3; vDesc.attributes[0].offset = 0;  vDesc.attributes[0].bufferIndex = 0
-        vDesc.attributes[1].format = .float3; vDesc.attributes[1].offset = 12; vDesc.attributes[1].bufferIndex = 0
-        vDesc.attributes[2].format = .float2; vDesc.attributes[2].offset = 24; vDesc.attributes[2].bufferIndex = 0
-        vDesc.attributes[3].format = .float4; vDesc.attributes[3].offset = 32; vDesc.attributes[3].bufferIndex = 0
-        vDesc.layouts[0].stride = MemoryLayout<ZREVertex>.stride
-
+        // PBR
         let pbrDesc = MTLRenderPipelineDescriptor()
         pbrDesc.vertexFunction = library.makeFunction(name: "pbrVertex")
         pbrDesc.fragmentFunction = library.makeFunction(name: "pbrFragment")
@@ -166,7 +240,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         gridDesc.rasterSampleCount = effectiveSampleCount
         gridPipeline = try! device.makeRenderPipelineState(descriptor: gridDesc)
 
-        // Gizmo
+        // Gizmo & Debug Overlay
         let gDesc = MTLVertexDescriptor()
         gDesc.attributes[0].format = .float3; gDesc.attributes[0].offset = 0; gDesc.attributes[0].bufferIndex = 0
         gDesc.attributes[1].format = .float4; gDesc.attributes[1].offset = MemoryLayout<SIMD3<Float>>.stride; gDesc.attributes[1].bufferIndex = 0
@@ -189,6 +263,10 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         meshCache.removeAll()
     }
 
+    func invalidateMesh(key: String) {
+        meshCache.removeValue(forKey: key)
+    }
+
     private func getOrUploadMesh(key: String, bridge: ZREEngineBridge) -> GPUMesh? {
         if let cached = meshCache[key] { return cached }
         guard let view = bridge.meshView(for: key),
@@ -202,7 +280,11 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
               let ib = device.makeBuffer(bytes: UnsafeRawPointer(inds), length: iBytes, options: .storageModeShared) else {
             return nil
         }
-        let gm = GPUMesh(vertexBuffer: vb, indexBuffer: ib, indexCount: Int(view.indexCount))
+        var tex: MTLTexture?
+        if let texData = bridge.embeddedTextureData(for: key) {
+            tex = try? textureLoader.newTexture(data: texData, options: [.SRGB: false])
+        }
+        let gm = GPUMesh(vertexBuffer: vb, indexBuffer: ib, indexCount: Int(view.indexCount), albedoTexture: tex)
         meshCache[key] = gm
         return gm
     }
@@ -214,8 +296,8 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         switch preset {
         case .perspective:
             isOrthographic = false
-            cameraYaw = 0.62
-            cameraPitch = 0.34
+            cameraYaw = 0.72
+            cameraPitch = 0.36
         case .top:
             isOrthographic = true
             cameraYaw = 0.0
@@ -233,16 +315,32 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
 
     func focusOn(position: SIMD3<Float>) {
         cameraTarget = position
-        cameraDistance = max(min(cameraDistance, 14.0), 4.5)
+        cameraDistance = max(min(cameraDistance, 16.0), 5.0)
     }
 
     private func currentCameraEyeAndTarget(store: EditorStore) -> (eye: SIMD3<Float>, target: SIMD3<Float>) {
         if store.isPlaying, let tel = store.telemetry, tel.active,
-           tel.chaseCamPos.count == 3, tel.chaseCamTarget.count == 3 {
-            return (
-                SIMD3<Float>(tel.chaseCamPos[0], tel.chaseCamPos[1], tel.chaseCamPos[2]),
-                SIMD3<Float>(tel.chaseCamTarget[0], tel.chaseCamTarget[1], tel.chaseCamTarget[2])
-            )
+           let playerEnt = store.entities.first(where: { $0.id == tel.vehicleEntityId }) {
+            let p = SIMD3<Float>(playerEnt.transform.position[0], playerEnt.transform.position[1], playerEnt.transform.position[2])
+            let yaw = playerEnt.transform.rotationDeg[1] * .pi / 180.0
+            let fwd = SIMD3<Float>(sin(yaw), 0, cos(yaw))
+            switch store.playCameraMode {
+            case .chase:
+                if tel.chaseCamPos.count == 3, tel.chaseCamTarget.count == 3 {
+                    return (
+                        SIMD3<Float>(tel.chaseCamPos[0], tel.chaseCamPos[1], tel.chaseCamPos[2]),
+                        SIMD3<Float>(tel.chaseCamTarget[0], tel.chaseCamTarget[1], tel.chaseCamTarget[2])
+                    )
+                }
+            case .closeChase:
+                return (p - fwd * 4.4 + SIMD3<Float>(0, 1.85, 0), p + fwd * 3.0 + SIMD3<Float>(0, 0.9, 0))
+            case .hood:
+                return (p + fwd * 0.4 + SIMD3<Float>(0, 1.32, 0), p + fwd * 14.0 + SIMD3<Float>(0, 0.9, 0))
+            case .bumper:
+                return (p + fwd * 2.15 + SIMD3<Float>(0, 0.52, 0), p + fwd * 18.0 + SIMD3<Float>(0, 0.48, 0))
+            case .trackside:
+                return (SIMD3<Float>(0, 14.0, -72.0), p + SIMD3<Float>(0, 0.8, 0))
+            }
         }
         let cp = cos(cameraPitch), sp = sin(cameraPitch)
         let cy = cos(cameraYaw), sy = sin(cameraYaw)
@@ -259,7 +357,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             let halfW = halfH * max(aspect, 0.1)
             proj = Self.orthoMetal(left: -halfW, right: halfW, bottom: -halfH, top: halfH, nearZ: 0.1, farZ: 500.0)
         } else {
-            proj = Self.perspectiveMetal(fovYRad: 58.0 * .pi / 180.0, aspect: max(aspect, 0.1), nearZ: 0.1, farZ: 600.0)
+            proj = Self.perspectiveMetal(fovYRad: 58.0 * .pi / 180.0, aspect: max(aspect, 0.1), nearZ: 0.1, farZ: 700.0)
         }
         return (view, proj, proj * view)
     }
@@ -288,8 +386,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
 
         guard let rpd = view.currentRenderPassDescriptor,
               let drawable = view.currentDrawable,
-              let cmdBuf = commandQueue.makeCommandBuffer(),
-              let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else {
+              let cmdBuf = commandQueue.makeCommandBuffer() else {
             return
         }
 
@@ -298,57 +395,149 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
         let (_, _, vp) = computeViewProj(eye: eye, target: target, aspect: aspect)
 
         let renderList = store.bridge.renderList()
-        var sunDir = simd_normalize(SIMD3<Float>(0.45, 0.85, 0.35))
-        var sunColor = SIMD3<Float>(1.0, 0.96, 0.90)
-        var sunIntensity: Float = 2.6
-        if let dirLight = renderList.lights.first(where: { $0.type == "directional" }),
+        let env = store.worldSettings?.environment
+
+        var sunDir = env.flatMap { $0.sunDirection.count == 3 ? simd_normalize(SIMD3<Float>($0.sunDirection[0], $0.sunDirection[1], $0.sunDirection[2])) : nil }
+            ?? simd_normalize(SIMD3<Float>(0.45, 0.85, 0.35))
+        var sunColor = env.flatMap { $0.sunColor.count == 3 ? SIMD3<Float>($0.sunColor[0], $0.sunColor[1], $0.sunColor[2]) : nil }
+            ?? SIMD3<Float>(1.0, 0.96, 0.90)
+        var sunIntensity: Float = env?.sunIntensity ?? 2.6
+
+        if env == nil, let dirLight = renderList.lights.first(where: { $0.type == "directional" }),
            dirLight.direction.count == 3, dirLight.color.count == 3 {
-            // Directional vector points along light travel; shader expects vector toward light
             sunDir = simd_normalize(-SIMD3<Float>(dirLight.direction[0], dirLight.direction[1], dirLight.direction[2]))
             sunColor = SIMD3<Float>(dirLight.color[0], dirLight.color[1], dirLight.color[2])
             sunIntensity = dirLight.intensity
         }
 
+        let skyZenith = env.flatMap { $0.skyZenith.count == 3 ? SIMD3<Float>($0.skyZenith[0], $0.skyZenith[1], $0.skyZenith[2]) : nil }
+            ?? SIMD3<Float>(0.055, 0.105, 0.210)
+        let skyHorizon = env.flatMap { $0.skyHorizon.count == 3 ? SIMD3<Float>($0.skyHorizon[0], $0.skyHorizon[1], $0.skyHorizon[2]) : nil }
+            ?? SIMD3<Float>(0.240, 0.320, 0.430)
+        let fogColor = env.flatMap { $0.fogColor.count == 3 ? SIMD3<Float>($0.fogColor[0], $0.fogColor[1], $0.fogColor[2]) : nil }
+            ?? skyHorizon
+        let fogDensity = env?.fogDensity ?? 0.06
+        let wetness = env?.wetness ?? 0.0
+
+        // Shadow View-Proj centered around camera target / active track
+        let shadowCenter = SIMD3<Float>(target.x, 0.0, target.z)
+        let shadowEye = shadowCenter + sunDir * 110.0
+        let lightView = Self.lookAtRH(eye: shadowEye, target: shadowCenter, up: abs(sunDir.y) > 0.95 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(0, 1, 0))
+        let lightProj = Self.orthoMetal(left: -85, right: 85, bottom: -85, top: 85, nearZ: 5.0, farZ: 240.0)
+        let lightVP = lightProj * lightView
+
+        // Collect up to 8 Point Lights
+        var ptPos = (SIMD4<Float>(0,0,0,0), SIMD4<Float>(0,0,0,0), SIMD4<Float>(0,0,0,0), SIMD4<Float>(0,0,0,0),
+                     SIMD4<Float>(0,0,0,0), SIMD4<Float>(0,0,0,0), SIMD4<Float>(0,0,0,0), SIMD4<Float>(0,0,0,0))
+        var ptCol = ptPos
+        let pointLights = renderList.lights.filter { $0.type == "point" || $0.type == "spot" }.prefix(8)
+        let ptArr = Array(pointLights)
+        withUnsafeMutablePointer(to: &ptPos) { pPtr in
+            withUnsafeMutablePointer(to: &ptCol) { cPtr in
+                let pBuf = UnsafeMutableRawPointer(pPtr).assumingMemoryBound(to: SIMD4<Float>.self)
+                let cBuf = UnsafeMutableRawPointer(cPtr).assumingMemoryBound(to: SIMD4<Float>.self)
+                for (i, l) in ptArr.enumerated() where l.position.count == 3 && l.color.count == 3 {
+                    pBuf[i] = SIMD4<Float>(l.position[0], l.position[1], l.position[2], 32.0)
+                    cBuf[i] = SIMD4<Float>(l.color[0], l.color[1], l.color[2], l.intensity)
+                }
+            }
+        }
+
         var frameUniforms = ZREFrameUniforms(
             viewProjMatrix: vp,
             invViewProjMatrix: vp.inverse,
+            lightViewProjMatrix: lightVP,
             cameraPos: SIMD4<Float>(eye.x, eye.y, eye.z, Float(frameStart)),
             sunDirection: SIMD4<Float>(sunDir.x, sunDir.y, sunDir.z, sunIntensity),
-            sunColor: SIMD4<Float>(sunColor.x, sunColor.y, sunColor.z, 0.95)
+            sunColor: SIMD4<Float>(sunColor.x, sunColor.y, sunColor.z, 0.95),
+            skyZenith: SIMD4<Float>(skyZenith.x, skyZenith.y, skyZenith.z, fogDensity),
+            skyHorizon: SIMD4<Float>(skyHorizon.x, skyHorizon.y, skyHorizon.z, wetness),
+            fogColor: SIMD4<Float>(fogColor.x, fogColor.y, fogColor.z, Float(ptArr.count)),
+            pointLightPosRange: ptPos,
+            pointLightColorIntensity: ptCol
         )
 
-        // 1. Sky background
+        // Upload/cache GPU meshes up front
+        struct DrawEntry {
+            let item: ZRERenderItemModel
+            let gpuMesh: GPUMesh
+        }
+        var drawEntries: [DrawEntry] = []
+        drawEntries.reserveCapacity(renderList.items.count)
+        for item in renderList.items where item.worldMatrix.count == 16 {
+            if let gm = getOrUploadMesh(key: item.meshKey, bridge: store.bridge) {
+                drawEntries.append(DrawEntry(item: item, gpuMesh: gm))
+            }
+        }
+
+        // Pass 1: Directional Shadow Map Pass
+        let shadowRPD = MTLRenderPassDescriptor()
+        shadowRPD.depthAttachment.texture = shadowMap
+        shadowRPD.depthAttachment.loadAction = .clear
+        shadowRPD.depthAttachment.storeAction = .store
+        shadowRPD.depthAttachment.clearDepth = 1.0
+
+        if let sEnc = cmdBuf.makeRenderCommandEncoder(descriptor: shadowRPD) {
+            sEnc.setRenderPipelineState(shadowPipeline)
+            sEnc.setDepthStencilState(depthWriteLessEqual)
+            sEnc.setCullMode(.none)
+            sEnc.setVertexBytes(&frameUniforms, length: MemoryLayout<ZREFrameUniforms>.stride, index: 1)
+
+            for de in drawEntries {
+                if de.item.meshKey == "world:terrain" { continue } // Terrain receives shadows, doesn't self-shadow needlessly
+                let wm = Self.mat4(from: de.item.worldMatrix)
+                var objUniforms = ZREObjectUniforms(
+                    modelMatrix: wm,
+                    normalMatrix: wm,
+                    baseColor: SIMD4<Float>(1, 1, 1, 1),
+                    pbrParams: SIMD4<Float>(0, 0, 0, 0),
+                    emissive: SIMD4<Float>(0, 0, 0, 0)
+                )
+                sEnc.setVertexBuffer(de.gpuMesh.vertexBuffer, offset: 0, index: 0)
+                sEnc.setVertexBytes(&objUniforms, length: MemoryLayout<ZREObjectUniforms>.stride, index: 2)
+                sEnc.drawIndexedPrimitives(type: .triangle, indexCount: de.gpuMesh.indexCount, indexType: .uint32, indexBuffer: de.gpuMesh.indexBuffer, indexBufferOffset: 0)
+            }
+            sEnc.endEncoding()
+        }
+
+        // Pass 2: Main Color + Depth Pass
+        guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpd) else { return }
+
+        // 2a. Sky
         enc.setRenderPipelineState(skyPipeline)
         enc.setDepthStencilState(depthNoWrite)
+        enc.setTriangleFillMode(.fill)
         enc.setVertexBytes(&frameUniforms, length: MemoryLayout<ZREFrameUniforms>.stride, index: 0)
         enc.setFragmentBytes(&frameUniforms, length: MemoryLayout<ZREFrameUniforms>.stride, index: 0)
         enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 
-        // 2. Scene PBR Meshes
+        // 2b. PBR Meshes
         enc.setRenderPipelineState(pbrPipeline)
         enc.setDepthStencilState(depthWriteLessEqual)
         enc.setCullMode(.back)
         enc.setFrontFacing(.counterClockwise)
+        enc.setTriangleFillMode(showWireframe ? .lines : .fill)
         enc.setVertexBytes(&frameUniforms, length: MemoryLayout<ZREFrameUniforms>.stride, index: 1)
         enc.setFragmentBytes(&frameUniforms, length: MemoryLayout<ZREFrameUniforms>.stride, index: 1)
+        enc.setFragmentTexture(shadowMap, index: 0)
+        enc.setFragmentSamplerState(shadowSampler, index: 0)
+        enc.setFragmentSamplerState(textureSampler, index: 1)
 
         var drawCalls = 0
         var totalTris = 0
         let selectedId = store.selectedEntityId
 
-        for item in renderList.items {
-            guard item.worldMatrix.count == 16,
-                  let gpuMesh = getOrUploadMesh(key: item.meshKey, bridge: store.bridge) else {
-                continue
-            }
+        for de in drawEntries {
+            let item = de.item
             let wm = Self.mat4(from: item.worldMatrix)
             let nm = wm.inverse.transpose
             let bc = item.baseColor.count >= 4
                 ? SIMD4<Float>(item.baseColor[0], item.baseColor[1], item.baseColor[2], item.baseColor[3])
                 : SIMD4<Float>(0.85, 0.85, 0.88, 1.0)
+            let hasTex: Float = de.gpuMesh.albedoTexture != nil ? 1.0 : 0.0
             let em = item.emissive.count >= 3
-                ? SIMD4<Float>(item.emissive[0], item.emissive[1], item.emissive[2], 0)
-                : SIMD4<Float>(0, 0, 0, 0)
+                ? SIMD4<Float>(item.emissive[0], item.emissive[1], item.emissive[2], hasTex)
+                : SIMD4<Float>(0, 0, 0, hasTex)
 
             var objUniforms = ZREObjectUniforms(
                 modelMatrix: wm,
@@ -358,16 +547,18 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
                 emissive: em
             )
 
-            enc.setVertexBuffer(gpuMesh.vertexBuffer, offset: 0, index: 0)
+            enc.setFragmentTexture(de.gpuMesh.albedoTexture ?? fallbackWhiteTexture, index: 1)
+            enc.setVertexBuffer(de.gpuMesh.vertexBuffer, offset: 0, index: 0)
             enc.setVertexBytes(&objUniforms, length: MemoryLayout<ZREObjectUniforms>.stride, index: 2)
             enc.setFragmentBytes(&objUniforms, length: MemoryLayout<ZREObjectUniforms>.stride, index: 2)
-            enc.drawIndexedPrimitives(type: .triangle, indexCount: gpuMesh.indexCount, indexType: .uint32, indexBuffer: gpuMesh.indexBuffer, indexBufferOffset: 0)
+            enc.drawIndexedPrimitives(type: .triangle, indexCount: de.gpuMesh.indexCount, indexType: .uint32, indexBuffer: de.gpuMesh.indexBuffer, indexBufferOffset: 0)
 
             drawCalls += 1
-            totalTris += gpuMesh.indexCount / 3
+            totalTris += de.gpuMesh.indexCount / 3
         }
 
-        // 3. Anti-aliased procedural ground grid
+        // 2c. Grid
+        enc.setTriangleFillMode(.fill)
         if showGrid && !store.isPlaying {
             enc.setRenderPipelineState(gridPipeline)
             enc.setDepthStencilState(depthWriteLessEqual)
@@ -377,7 +568,28 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6)
         }
 
-        // 4. 3D Transform Gizmo overlay for selected entity
+        // 2d. Racing Line & Checkpoints Debug Overlay + 3D Gizmo
+        var overlayVerts: [GizmoVertex] = []
+        if !store.isPlaying && showTrackDebug, let dbg = store.trackDebug {
+            let lineColor = SIMD4<Float>(0.20, 0.85, 0.98, 0.78)
+            for i in 0..<max(dbg.racingLine.count - 1, 0) {
+                let a = dbg.racingLine[i], b = dbg.racingLine[i + 1]
+                if a.count == 3 && b.count == 3 {
+                    overlayVerts.append(GizmoVertex(pos: SIMD3<Float>(a[0], a[1], a[2]), color: lineColor))
+                    overlayVerts.append(GizmoVertex(pos: SIMD3<Float>(b[0], b[1], b[2]), color: lineColor))
+                }
+            }
+            if dbg.closedLoop, let first = dbg.racingLine.first, let last = dbg.racingLine.last, first.count == 3, last.count == 3 {
+                overlayVerts.append(GizmoVertex(pos: SIMD3<Float>(last[0], last[1], last[2]), color: lineColor))
+                overlayVerts.append(GizmoVertex(pos: SIMD3<Float>(first[0], first[1], first[2]), color: lineColor))
+            }
+            for cp in dbg.checkpoints {
+                let cpCol = cp.index == 0 ? SIMD4<Float>(0.25, 0.95, 0.45, 0.9) : SIMD4<Float>(0.98, 0.68, 0.16, 0.85)
+                overlayVerts.append(GizmoVertex(pos: SIMD3<Float>(cp.x, cp.y, cp.z), color: cpCol))
+                overlayVerts.append(GizmoVertex(pos: SIMD3<Float>(cp.x, cp.y + 3.2, cp.z), color: cpCol))
+            }
+        }
+
         if !store.isPlaying, let selId = selectedId,
            let wm = store.bridge.worldMatrix(for: selId) {
             let origin = SIMD3<Float>(wm.columns.3.x, wm.columns.3.y, wm.columns.3.z)
@@ -388,20 +600,20 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             let cY = activeAxis == .y ? SIMD4<Float>(1, 0.92, 0.2, 1) : SIMD4<Float>(0.24, 0.90, 0.36, 1)
             let cZ = activeAxis == .z ? SIMD4<Float>(1, 0.92, 0.2, 1) : SIMD4<Float>(0.26, 0.56, 0.98, 1)
 
-            var gVerts: [GizmoVertex] = []
-            // Thickened cross-quads or axis lines (3 axes)
-            gVerts.append(GizmoVertex(pos: origin, color: cX))
-            gVerts.append(GizmoVertex(pos: origin + SIMD3<Float>(len, 0, 0), color: cX))
-            gVerts.append(GizmoVertex(pos: origin, color: cY))
-            gVerts.append(GizmoVertex(pos: origin + SIMD3<Float>(0, len, 0), color: cY))
-            gVerts.append(GizmoVertex(pos: origin, color: cZ))
-            gVerts.append(GizmoVertex(pos: origin + SIMD3<Float>(0, 0, len), color: cZ))
+            overlayVerts.append(GizmoVertex(pos: origin, color: cX))
+            overlayVerts.append(GizmoVertex(pos: origin + SIMD3<Float>(len, 0, 0), color: cX))
+            overlayVerts.append(GizmoVertex(pos: origin, color: cY))
+            overlayVerts.append(GizmoVertex(pos: origin + SIMD3<Float>(0, len, 0), color: cY))
+            overlayVerts.append(GizmoVertex(pos: origin, color: cZ))
+            overlayVerts.append(GizmoVertex(pos: origin + SIMD3<Float>(0, 0, len), color: cZ))
+        }
 
+        if !overlayVerts.isEmpty {
             enc.setRenderPipelineState(gizmoPipeline)
             enc.setDepthStencilState(depthAlwaysNoWrite)
-            enc.setVertexBytes(&gVerts, length: gVerts.count * MemoryLayout<GizmoVertex>.stride, index: 0)
+            enc.setVertexBytes(&overlayVerts, length: overlayVerts.count * MemoryLayout<GizmoVertex>.stride, index: 0)
             enc.setVertexBytes(&frameUniforms, length: MemoryLayout<ZREFrameUniforms>.stride, index: 1)
-            enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: gVerts.count)
+            enc.drawPrimitives(type: .line, vertexStart: 0, vertexCount: overlayVerts.count)
         }
 
         enc.endEncoding()
@@ -474,7 +686,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             (.z, origin + SIMD3<Float>(0, 0, len))
         ]
         var bestAxis: ZREAxis = .none
-        var bestDist: CGFloat = 30.0 // Generous iPad touch radius
+        var bestDist: CGFloat = 30.0
         for (ax, endW) in axes {
             guard let p1 = projectToScreen(endW, vp: vp) else { continue }
             let d = Self.distancePointToSegment(p: point, a: p0, b: p1)
@@ -565,9 +777,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             switch store.gizmoMode {
             case .translate:
                 var delta = signedDelta * worldStep
-                if store.snapEnabled {
-                    delta = (delta / 0.25).rounded() * 0.25
-                }
+                if store.snapEnabled { delta = (delta / 0.25).rounded() * 0.25 }
                 newPos += axisVec * delta
             case .rotate:
                 newRot += axisVec * (dx * 0.45)
@@ -581,7 +791,6 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             return
         }
 
-        // Orbit camera
         if cameraPreset != .perspective { cameraPreset = .perspective; isOrthographic = false }
         cameraYaw -= dx * 0.007
         cameraPitch = simd_clamp(cameraPitch + dy * 0.007, -1.45, 1.45)
@@ -599,7 +808,6 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
             return
         }
         let finalTr = currentEnt.transform
-        // Restore initial transform silently, then commit final transform with undo record
         _ = store.bridge.setTransform(
             dragStartEntityId,
             position: SIMD3<Float>(startTr.position[0], startTr.position[1], startTr.position[2]),
@@ -627,7 +835,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
     }
 
     func zoomCamera(scaleFactor: Float) {
-        cameraDistance = simd_clamp(cameraDistance / max(scaleFactor, 0.1), 1.5, 220.0)
+        cameraDistance = simd_clamp(cameraDistance / max(scaleFactor, 0.1), 1.5, 280.0)
     }
 
     // MARK: - Matrix Helpers

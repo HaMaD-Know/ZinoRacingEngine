@@ -1,10 +1,12 @@
-# MCP Integration (ZRE AI Bridge) — Architecture & Plan
+# MCP Integration (ZRE AI Bridge)
 
-- **Status:** Planned for Phase 13 (not active in v0.1.0; `Info.plist` includes `NSLocalNetworkUsageDescription` for future foreground local-network pairing).
-- **Transport:** Official MCP Streamable HTTP over same-Wi-Fi local network while ZRE is active in the foreground on iPad.
-- **Security Design:**
-  - One-time pairing code / QR handshake issuing per-client scoped bearer tokens stored in Keychain.
-  - Default read-only scope (`zre.get_status`, `zre.get_project_info`, `zre.list_scenes`, `zre.get_scene_tree`, `zre.get_logs`).
-  - Write scopes (`zre.create_object`, `zre.update_transform`, `zre.update_vehicle_tuning`, etc.) route through the same `CommandStack` transaction layer as native touch/UI edits so undo/redo and autosave stay consistent.
-  - Destructive calls (`zre.delete_object`, `zre.request_build`) require explicit confirmation inside ZRE on iPad.
-  - Inspectable audit log with instant client revoke and server pause controls.
+- **Status:** Implemented in `v0.2.0` (`Apple/ZREApp/Services/ZREMCPServer.swift`, `Apple/ZREApp/Views/MCPBridgeView.swift`).
+- **Transport:** Native `Network.framework` (`NWListener`) Streamable HTTP (`POST /mcp`), supporting `MCP-Protocol-Version: 2026-07-28` and `2025-03-26`.
+- **Availability:** Off by default. Runs only while ZRE is in the foreground on local Wi-Fi.
+- **Security Controls:**
+  - Cryptographic Bearer token stored in iPadOS Keychain (`Rotate` and `Revoke` buttons in UI).
+  - Read-only by default (`zre.get_status`, `zre.get_scene_tree`, `zre.get_logs`).
+  - Write scopes (`Scene Write`, `Track/World Write`, `UI/Blocks Write`) must be explicitly toggled on by the user.
+  - Destructive requests (`zre.delete_object`) trigger a native confirmation dialog on the iPad screen before executing.
+  - All requests pass through the same `ZREEngineBridge` / `CommandStack` undoable layer and are logged in the inspectable Audit Log.
+- **Built-in Self-Test:** Available inside **AI Bridge › Run Protocol Self-Test** to verify `initialize`, `tools/list`, and `zre.get_status`.

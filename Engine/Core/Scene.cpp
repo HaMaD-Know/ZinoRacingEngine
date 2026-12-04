@@ -234,21 +234,37 @@ void Scene::LoadTemplate(const std::string& tmplName) {
         return;
     }
 
-    // Track Surface
-    auto& track = CreateEntity("Test Track Pad");
+    // Procedural Track & Terrain
+    auto& track = CreateEntity("Active Track");
     track.tag = "Track";
-    track.meshRenderer = MeshRendererComponent{"builtin:track_pad", ""};
+    track.meshRenderer = MeshRendererComponent{"track:active", ""};
     MaterialComponent trackMat;
     trackMat.baseColor[0] = 1.0f; trackMat.baseColor[1] = 1.0f; trackMat.baseColor[2] = 1.0f; trackMat.baseColor[3] = 1.0f;
-    trackMat.metallic = 0.05f;
-    trackMat.roughness = 0.78f;
+    trackMat.metallic = 0.04f;
+    trackMat.roughness = 0.72f;
     track.material = trackMat;
-    track.collider = ColliderComponent{ColliderShape::Box, {9.5f, 0.15f, 40.0f}, false};
+    track.collider = ColliderComponent{ColliderShape::Mesh, {60.0f, 1.0f, 60.0f}, false};
+
+    auto& terrain = CreateEntity("Terrain");
+    terrain.tag = "Environment";
+    terrain.meshRenderer = MeshRendererComponent{"world:terrain", ""};
+    MaterialComponent terrainMat;
+    terrainMat.baseColor[0] = 1.0f; terrainMat.baseColor[1] = 1.0f; terrainMat.baseColor[2] = 1.0f; terrainMat.baseColor[3] = 1.0f;
+    terrainMat.metallic = 0.0f;
+    terrainMat.roughness = 0.92f;
+    terrain.material = terrainMat;
 
     // Player Race Car
     auto& car = CreateEntity("Player GT Car");
     car.tag = "Player";
-    car.transform.position = {0.0f, 0.0f, -6.0f};
+    if (tmplName == "Drift Course") {
+        car.transform.position = {0.0f, 0.0f, 4.0f};
+    } else if (tmplName == "Drag Strip") {
+        car.transform.position = {0.0f, 0.0f, -6.0f};
+    } else {
+        car.transform.position = {0.0f, 0.0f, -48.0f};
+        car.transform.rotationDeg = {0.0f, 90.0f, 0.0f};
+    }
     car.meshRenderer = MeshRendererComponent{"builtin:sample_car", ""};
     MaterialComponent carMat;
     if (tmplName == "Drift Course") {
@@ -291,27 +307,37 @@ void Scene::LoadTemplate(const std::string& tmplName) {
     cam.transform.rotationDeg = {-12.0f, 0.0f, 0.0f};
     cam.camera = CameraComponent{62.0f, 0.1f, 1000.0f, true};
 
-    // Primitive reference props (start gate pillars + apex cones)
+    // Start Gate + trackside point light
     auto& gateGroup = CreateEntity("Start Gate");
-    gateGroup.transform.position = {0.0f, 0.0f, 0.0f};
+    if (tmplName == "Drift Course" || tmplName == "Drag Strip") {
+        gateGroup.transform.position = {0.0f, 0.0f, 0.0f};
+        gateGroup.transform.rotationDeg = {0.0f, 0.0f, 0.0f};
+    } else {
+        gateGroup.transform.position = {0.0f, 0.0f, -48.0f};
+        gateGroup.transform.rotationDeg = {0.0f, 90.0f, 0.0f};
+    }
 
     auto& leftPillar = CreateEntity("Gate Pillar Left", gateGroup.id);
-    leftPillar.transform.position = {-9.5f, 2.5f, 0.0f};
+    leftPillar.transform.position = {-8.2f, 2.5f, 0.0f};
     leftPillar.transform.scale = {0.7f, 5.0f, 0.7f};
     leftPillar.meshRenderer = MeshRendererComponent{"builtin:cube", ""};
     leftPillar.material = MaterialComponent{{0.18f, 0.20f, 0.24f, 1.0f}, 0.6f, 0.35f, 0.0f, {0,0,0}, false};
 
     auto& rightPillar = CreateEntity("Gate Pillar Right", gateGroup.id);
-    rightPillar.transform.position = {9.5f, 2.5f, 0.0f};
+    rightPillar.transform.position = {8.2f, 2.5f, 0.0f};
     rightPillar.transform.scale = {0.7f, 5.0f, 0.7f};
     rightPillar.meshRenderer = MeshRendererComponent{"builtin:cube", ""};
     rightPillar.material = MaterialComponent{{0.18f, 0.20f, 0.24f, 1.0f}, 0.6f, 0.35f, 0.0f, {0,0,0}, false};
 
     auto& banner = CreateEntity("Start Banner", gateGroup.id);
     banner.transform.position = {0.0f, 4.8f, 0.0f};
-    banner.transform.scale = {19.7f, 0.9f, 0.6f};
+    banner.transform.scale = {17.1f, 0.9f, 0.6f};
     banner.meshRenderer = MeshRendererComponent{"builtin:cube", ""};
     banner.material = MaterialComponent{{0.85f, 0.14f, 0.18f, 1.0f}, 0.1f, 0.45f, 0.0f, {0.15f, 0.02f, 0.02f}, false};
+
+    auto& gateLight = CreateEntity("Start Gantry Light", gateGroup.id);
+    gateLight.transform.position = {0.0f, 4.2f, 0.0f};
+    gateLight.light = LightComponent{LightType::Point, {1.0f, 0.88f, 0.70f}, 3.6f, 28.0f, false};
 
     // Apex marker cones
     for (int i = 0; i < 3; ++i) {

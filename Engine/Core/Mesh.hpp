@@ -22,6 +22,8 @@ struct MeshData {
     std::string sourceAssetGuid;
     std::vector<Vertex> vertices;
     std::vector<uint32_t> indices;
+    std::vector<uint8_t> embeddedBaseColorImage;
+    std::string embeddedBaseColorMime;
     AABB bounds;
 
     void RecalculateBounds();

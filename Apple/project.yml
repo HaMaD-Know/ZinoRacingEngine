@@ -39,3 +39,7 @@ targets:
       - sdk: UIKit.framework
       - sdk: SwiftUI.framework
       - sdk: UniformTypeIdentifiers.framework
+      - sdk: AVFoundation.framework
+      - sdk: GameController.framework
+      - sdk: Network.framework
+      - sdk: Security.framework

@@ -1,12 +1,17 @@
 #include "CAPI/zre_c_api.h"
 
+#include "Core/BlockVM.hpp"
 #include "Core/CommandStack.hpp"
+#include "Core/Exporter.hpp"
 #include "Core/Json.hpp"
 #include "Core/Logger.hpp"
 #include "Core/Mesh.hpp"
 #include "Core/Project.hpp"
+#include "Core/RaceManager.hpp"
 #include "Core/Scene.hpp"
-#include "Core/VehicleRuntime.hpp"
+#include "Core/Track.hpp"
+#include "Core/UIScreen.hpp"
+#include "Core/World.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -18,7 +23,9 @@ struct ZREContext {
     zre::Scene scene;
     zre::CommandStack commands;
     zre::ProjectManager project;
-    zre::VehicleRuntime playRuntime;
+    zre::ProjectStudios studios;
+    zre::BlockVM blockVM;
+    zre::RaceManager raceManager;
     std::string lastError;
 };
 
@@ -37,12 +44,24 @@ static bool TransformEquals(const zre::TransformComponent& a, const zre::Transfo
            eq(a.scale.x, b.scale.x) && eq(a.scale.y, b.scale.y) && eq(a.scale.z, b.scale.z);
 }
 
+static void SyncTrackAndTerrainMeshes(ZREContext* ctx) {
+    ctx->meshes.RegisterMesh("track:active", zre::TrackBuilder::GenerateTrackMesh(ctx->studios.track));
+    if (ctx->studios.terrain.enabled) {
+        ctx->meshes.RegisterMesh("world:terrain", zre::WorldBuilder::GenerateTerrainMesh(ctx->studios.terrain, ctx->studios.track));
+    } else {
+        ctx->meshes.RegisterMesh("world:terrain", zre::MeshData{});
+    }
+}
+
 extern "C" {
 
 ZREContext* zre_create(void) {
     auto* ctx = new ZREContext();
-    ctx->logger.Info("Core", "ZRE C++20 Engine Core initialized (v0.1.0)");
+    ctx->logger.Info("Core", "ZRE C++20 Engine Core initialized (v0.2.0)");
     ctx->scene.LoadTemplate("Test Track");
+    ctx->project.LoadOrInitStudios("Test Track", ctx->studios, ctx->meshes, ctx->logger);
+    ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
+    ctx->raceManager.SetConfig(ctx->studios.raceConfig);
     return ctx;
 }
 
@@ -62,14 +81,22 @@ const char* zre_last_error(ZREContext* ctx) {
 bool zre_project_create(ZREContext* ctx, const char* projectDir, const char* projectName, const char* templateName) {
     if (!ctx || !projectDir) return false;
     ctx->commands.Clear();
+    std::string tmpl = templateName ? templateName : "Test Track";
     std::string err;
     bool ok = ctx->project.CreateProject(
         projectDir,
         projectName ? projectName : "UntitledRacingGame",
-        templateName ? templateName : "Test Track",
+        tmpl,
         ctx->scene, ctx->meshes, ctx->logger, err);
-    if (!ok) ctx->lastError = err;
-    return ok;
+    if (!ok) {
+        ctx->lastError = err;
+        return false;
+    }
+    ctx->project.LoadOrInitStudios(tmpl, ctx->studios, ctx->meshes, ctx->logger);
+    ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
+    ctx->raceManager.SetConfig(ctx->studios.raceConfig);
+    ctx->project.SaveStudios(ctx->studios, ctx->logger, err);
+    return true;
 }
 
 bool zre_project_open(ZREContext* ctx, const char* projectDir) {
@@ -77,14 +104,23 @@ bool zre_project_open(ZREContext* ctx, const char* projectDir) {
     ctx->commands.Clear();
     std::string err;
     bool ok = ctx->project.OpenProject(projectDir, ctx->scene, ctx->meshes, ctx->logger, err);
-    if (!ok) ctx->lastError = err;
-    return ok;
+    if (!ok) {
+        ctx->lastError = err;
+        return false;
+    }
+    ctx->project.LoadOrInitStudios(ctx->project.GetInfo().templateName, ctx->studios, ctx->meshes, ctx->logger);
+    ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
+    ctx->raceManager.SetConfig(ctx->studios.raceConfig);
+    return true;
 }
 
 bool zre_project_save(ZREContext* ctx) {
     if (!ctx) return false;
     std::string err;
     bool ok = ctx->project.SaveProject(ctx->scene, ctx->logger, err);
+    if (ok) {
+        ok = ctx->project.SaveStudios(ctx->studios, ctx->logger, err);
+    }
     if (ok) ctx->commands.MarkClean();
     else ctx->lastError = err;
     return ok;
@@ -130,6 +166,22 @@ bool zre_project_set_graphics_preset(ZREContext* ctx, const char* presetName) {
 const char* zre_project_get_info_json(ZREContext* ctx) {
     if (!ctx) return AllocCString("{}");
     return AllocCString(ctx->project.GetInfoJson());
+}
+
+const char* zre_project_export_bundle_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{\"success\":false,\"error\":\"Null context\"}");
+    auto rep = zre::ProjectExporter::ExportRuntimeBundle(
+        ctx->project.GetInfo(),
+        ctx->project.GetAssets(),
+        ctx->scene,
+        ctx->studios.track,
+        ctx->studios.environment,
+        ctx->studios.terrain,
+        ctx->studios.raceConfig,
+        ctx->studios.uiScreen,
+        ctx->studios.blockGraph,
+        ctx->logger);
+    return AllocCString(rep.ToJson());
 }
 
 const char* zre_scene_get_tree_json(ZREContext* ctx) {
@@ -600,7 +652,7 @@ const char* zre_redo_label(ZREContext* ctx) { return AllocCString(ctx ? ctx->com
 bool zre_mesh_get_render_data(ZREContext* ctx, const char* meshKey, ZREMeshView* outView) {
     if (!ctx || !meshKey || !outView) return false;
     const zre::MeshData* m = ctx->meshes.FindMesh(meshKey);
-    if (!m) return false;
+    if (!m || m->vertices.empty() || m->indices.empty()) return false;
     static_assert(sizeof(ZREVertex) == sizeof(zre::Vertex), "Vertex ABI size mismatch");
     outView->vertices = reinterpret_cast<const ZREVertex*>(m->vertices.data());
     outView->vertexCount = static_cast<uint32_t>(m->vertices.size());
@@ -612,6 +664,15 @@ bool zre_mesh_get_render_data(ZREContext* ctx, const char* meshKey, ZREMeshView*
     outView->boundsMax[0] = m->bounds.max.x;
     outView->boundsMax[1] = m->bounds.max.y;
     outView->boundsMax[2] = m->bounds.max.z;
+    return true;
+}
+
+bool zre_mesh_get_embedded_texture(ZREContext* ctx, const char* meshKey, const uint8_t** outBytes, uint32_t* outSize) {
+    if (!ctx || !meshKey || !outBytes || !outSize) return false;
+    const zre::MeshData* m = ctx->meshes.FindMesh(meshKey);
+    if (!m || m->embeddedBaseColorImage.empty()) return false;
+    *outBytes = m->embeddedBaseColorImage.data();
+    *outSize = static_cast<uint32_t>(m->embeddedBaseColorImage.size());
     return true;
 }
 
@@ -663,44 +724,249 @@ const char* zre_asset_list_json(ZREContext* ctx) {
     return AllocCString(ctx->project.GetAssetsJson());
 }
 
+// MARK: - Track Studio
+
+const char* zre_track_get_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->studios.track.ToJson().Dump(0));
+}
+
+bool zre_track_set_json(ZREContext* ctx, const char* jsonText) {
+    if (!ctx || !jsonText) return false;
+    zre::JsonValue j;
+    if (!zre::JsonValue::Parse(jsonText, j)) return false;
+    if (!ctx->studios.track.FromJson(j)) return false;
+    SyncTrackAndTerrainMeshes(ctx);
+    ctx->commands.MarkDirty();
+    ctx->logger.Info("Track", "Updated track spline & regenerated mesh");
+    return true;
+}
+
+bool zre_track_load_preset(ZREContext* ctx, const char* presetName) {
+    if (!ctx || !presetName) return false;
+    ctx->studios.track = zre::TrackDefinition::FromPreset(presetName);
+    SyncTrackAndTerrainMeshes(ctx);
+    ctx->commands.MarkDirty();
+    ctx->logger.Info("Track", std::string("Loaded track preset '") + presetName + "'");
+    return true;
+}
+
+const char* zre_track_validate_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{\"valid\":false}");
+    return AllocCString(zre::TrackBuilder::Validate(ctx->studios.track).ToJson());
+}
+
+const char* zre_track_get_debug_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    auto samples = zre::TrackBuilder::SampleTrack(ctx->studios.track, 10);
+    auto gates = zre::TrackBuilder::BuildCheckpoints(ctx->studios.track, samples);
+    zre::JsonValue root = zre::JsonValue::MakeObject();
+
+    zre::JsonValue line = zre::JsonValue::MakeArray();
+    for (const auto& s : samples) {
+        zre::JsonValue pt = zre::JsonValue::MakeArray();
+        pt.PushBack(s.position.x);
+        pt.PushBack(s.position.y + 0.12f);
+        pt.PushBack(s.position.z);
+        line.PushBack(std::move(pt));
+    }
+    root["racingLine"] = std::move(line);
+    root["closedLoop"] = ctx->studios.track.closedLoop;
+
+    zre::JsonValue cps = zre::JsonValue::MakeArray();
+    for (const auto& g : gates) {
+        zre::JsonValue gj = zre::JsonValue::MakeObject();
+        gj["index"] = g.index;
+        gj["x"] = g.center.x;
+        gj["y"] = g.center.y;
+        gj["z"] = g.center.z;
+        gj["width"] = g.width;
+        cps.PushBack(std::move(gj));
+    }
+    root["checkpoints"] = std::move(cps);
+    return AllocCString(root.Dump(0));
+}
+
+// MARK: - World / Environment Studio
+
+const char* zre_world_get_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    zre::JsonValue j = zre::JsonValue::MakeObject();
+    j["environment"] = ctx->studios.environment.ToJson();
+    j["terrain"] = ctx->studios.terrain.ToJson();
+    return AllocCString(j.Dump(0));
+}
+
+bool zre_world_set_json(ZREContext* ctx, const char* jsonText) {
+    if (!ctx || !jsonText) return false;
+    zre::JsonValue j;
+    if (!zre::JsonValue::Parse(jsonText, j)) return false;
+    if (j.Has("environment")) ctx->studios.environment.FromJson(j.Get("environment"));
+    if (j.Has("terrain")) ctx->studios.terrain.FromJson(j.Get("terrain"));
+    SyncTrackAndTerrainMeshes(ctx);
+    ctx->commands.MarkDirty();
+    return true;
+}
+
+bool zre_world_apply_weather(ZREContext* ctx, const char* weatherPreset) {
+    if (!ctx || !weatherPreset) return false;
+    ctx->studios.environment.ApplyWeatherPreset(weatherPreset);
+    ctx->commands.MarkDirty();
+    ctx->logger.Info("World", std::string("Applied weather preset: ") + weatherPreset);
+    return true;
+}
+
+bool zre_world_regenerate_terrain(ZREContext* ctx) {
+    if (!ctx) return false;
+    SyncTrackAndTerrainMeshes(ctx);
+    ctx->logger.Info("World", "Regenerated procedural terrain (seed=" + std::to_string(ctx->studios.terrain.seed) + ")");
+    return true;
+}
+
+// MARK: - Race Manager & Play Mode
+
+const char* zre_race_get_config_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->studios.raceConfig.ToJson().Dump(0));
+}
+
+bool zre_race_set_config_json(ZREContext* ctx, const char* jsonText) {
+    if (!ctx || !jsonText) return false;
+    zre::JsonValue j;
+    if (!zre::JsonValue::Parse(jsonText, j)) return false;
+    if (!ctx->studios.raceConfig.FromJson(j)) return false;
+    ctx->raceManager.SetConfig(ctx->studios.raceConfig);
+    ctx->commands.MarkDirty();
+    return true;
+}
+
 bool zre_play_start(ZREContext* ctx) {
     if (!ctx) return false;
-    return ctx->playRuntime.StartPlay(ctx->scene, ctx->logger);
+    ctx->raceManager.SetConfig(ctx->studios.raceConfig);
+    ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
+    return ctx->raceManager.StartSession(
+        ctx->scene, ctx->studios.track, ctx->studios.terrain,
+        ctx->studios.environment, ctx->blockVM, ctx->logger);
 }
 
 bool zre_play_stop(ZREContext* ctx) {
     if (!ctx) return false;
-    return ctx->playRuntime.StopPlay(ctx->scene, ctx->logger);
+    return ctx->raceManager.StopSession(ctx->scene, ctx->logger);
 }
 
 bool zre_play_is_playing(ZREContext* ctx) {
-    return ctx ? ctx->playRuntime.IsPlaying() : false;
+    return ctx ? ctx->raceManager.IsPlaying() : false;
 }
 
 void zre_play_set_paused(ZREContext* ctx, bool paused) {
-    if (ctx) ctx->playRuntime.SetPaused(paused);
+    if (ctx) ctx->raceManager.SetPaused(paused);
 }
 
 bool zre_play_is_paused(ZREContext* ctx) {
-    return ctx ? ctx->playRuntime.IsPaused() : false;
+    return ctx ? ctx->raceManager.IsPaused() : false;
 }
 
 void zre_play_step(ZREContext* ctx, float deltaSec) {
-    if (ctx) ctx->playRuntime.Step(ctx->scene, deltaSec);
+    if (!ctx) return;
+    ctx->raceManager.Step(
+        ctx->scene, ctx->studios.track, ctx->studios.terrain,
+        ctx->studios.environment, ctx->blockVM, deltaSec);
 }
 
 void zre_play_set_input(ZREContext* ctx, float throttle, float brake, float steer, bool handbrake) {
-    if (ctx) ctx->playRuntime.SetInput({throttle, brake, steer, handbrake});
+    if (ctx) ctx->raceManager.SetPlayerInput({throttle, brake, steer, handbrake});
 }
 
 void zre_play_reset_vehicle(ZREContext* ctx) {
-    if (ctx) ctx->playRuntime.ResetVehicle(ctx->scene);
+    if (ctx) ctx->raceManager.ResetPlayerVehicle(ctx->scene);
 }
 
 const char* zre_play_get_telemetry_json(ZREContext* ctx) {
     if (!ctx) return AllocCString("{}");
-    return AllocCString(ctx->playRuntime.GetTelemetryJson());
+    return AllocCString(ctx->raceManager.GetTelemetryAndStandingsJson(true));
 }
+
+// MARK: - UI Maker
+
+const char* zre_ui_get_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->studios.uiScreen.ToJson().Dump(0));
+}
+
+bool zre_ui_set_json(ZREContext* ctx, const char* jsonText) {
+    if (!ctx || !jsonText) return false;
+    zre::JsonValue j;
+    if (!zre::JsonValue::Parse(jsonText, j)) return false;
+    if (!ctx->studios.uiScreen.FromJson(j)) return false;
+    ctx->commands.MarkDirty();
+    return true;
+}
+
+bool zre_ui_load_template(ZREContext* ctx, const char* templateName) {
+    if (!ctx || !templateName) return false;
+    ctx->studios.uiScreen = zre::UIScreen::FromTemplate(templateName);
+    ctx->commands.MarkDirty();
+    ctx->logger.Info("UI", std::string("Loaded HUD template '") + templateName + "'");
+    return true;
+}
+
+// MARK: - ZRE Blocks
+
+const char* zre_blocks_get_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{}");
+    return AllocCString(ctx->studios.blockGraph.ToJson().Dump(0));
+}
+
+bool zre_blocks_set_json(ZREContext* ctx, const char* jsonText) {
+    if (!ctx || !jsonText) return false;
+    zre::JsonValue j;
+    if (!zre::JsonValue::Parse(jsonText, j)) return false;
+    if (!ctx->studios.blockGraph.FromJson(j)) return false;
+    ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
+    ctx->commands.MarkDirty();
+    return true;
+}
+
+bool zre_blocks_load_recipe(ZREContext* ctx, const char* recipeName) {
+    if (!ctx || !recipeName) return false;
+    ctx->studios.blockGraph = zre::BlockGraph::FromRecipe(recipeName);
+    ctx->blockVM.LoadGraph(ctx->studios.blockGraph);
+    ctx->commands.MarkDirty();
+    ctx->logger.Info("Blocks", std::string("Loaded block recipe '") + recipeName + "'");
+    return true;
+}
+
+const char* zre_blocks_validate_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{\"valid\":false}");
+    return AllocCString(ctx->studios.blockGraph.Validate().ToJson());
+}
+
+const char* zre_blocks_pseudocode(ZREContext* ctx) {
+    if (!ctx) return AllocCString("");
+    return AllocCString(ctx->studios.blockGraph.GeneratePseudocode());
+}
+
+const char* zre_blocks_execute_event(ZREContext* ctx, const char* eventKind, float speedKmh) {
+    if (!ctx || !eventKind) return AllocCString("{}");
+    auto fx = ctx->blockVM.ExecuteEvent(eventKind, {speedKmh, 1, 1, 1});
+    zre::JsonValue j = zre::JsonValue::MakeObject();
+    j["haltedByLoopGuard"] = fx.haltedByLoopGuard;
+    j["speedBoostFactor"] = fx.speedBoostFactor;
+    zre::JsonValue cues = zre::JsonValue::MakeArray();
+    for (const auto& c : fx.audioCues) cues.PushBack(c);
+    j["audioCues"] = std::move(cues);
+    zre::JsonValue toasts = zre::JsonValue::MakeArray();
+    for (const auto& t : fx.toasts) toasts.PushBack(t);
+    j["toasts"] = std::move(toasts);
+    return AllocCString(j.Dump(0));
+}
+
+const char* zre_blocks_get_trace_json(ZREContext* ctx) {
+    if (!ctx) return AllocCString("{\"variables\":{},\"trace\":[]}");
+    return AllocCString(ctx->blockVM.TraceJson());
+}
+
+// MARK: - Logger
 
 void zre_log_add(ZREContext* ctx, int level, const char* category, const char* message) {
     if (!ctx) return;
