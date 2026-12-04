@@ -45,6 +45,7 @@ private struct GizmoVertex {
     var color: SIMD4<Float>
 }
 
+@MainActor
 final class ZREMetalRenderer: NSObject, MTKViewDelegate {
     let device: MTLDevice
     private let commandQueue: MTLCommandQueue
@@ -419,7 +420,7 @@ final class ZREMetalRenderer: NSObject, MTKViewDelegate {
                 gpuName: device.name,
                 sampleCount: effectiveSampleCount
             )
-            DispatchQueue.main.async { [weak store] in
+            Task { @MainActor [weak store] in
                 store?.updateProfilerStats(stats)
             }
         }

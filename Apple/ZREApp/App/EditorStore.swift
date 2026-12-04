@@ -282,7 +282,7 @@ final class EditorStore: ObservableObject {
         bridge.stepPlay(deltaSec: deltaSec)
         let tel = bridge.playTelemetry()
         let updatedEntities = bridge.sceneTree()
-        DispatchQueue.main.async { [weak self] in
+        Task { @MainActor [weak self] in
             self?.telemetry = tel
             self?.entities = updatedEntities
         }

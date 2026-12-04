@@ -51,6 +51,7 @@ struct ZREMetalViewportView: UIViewRepresentable {
 
     func updateUIView(_ uiView: MTKView, context: Context) {}
 
+    @MainActor
     final class Coordinator: NSObject {
         let store: EditorStore
         var renderer: ZREMetalRenderer?
